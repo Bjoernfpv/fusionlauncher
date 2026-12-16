@@ -2,6 +2,7 @@
 //! Direkt über die Windows-API, ohne PowerShell oder Konsolenfenster.
 
 use fl_core::fusion::{self, Places, Target};
+use fl_core::lang::t;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
@@ -19,6 +20,7 @@ pub fn find_fusion(app: &AppHandle, configured: &str) -> Option<Target> {
 // ================================================================== Windows
 #[cfg(windows)]
 mod imp {
+    use super::t;
     use std::ffi::OsStr;
     use std::io;
     use std::os::windows::ffi::OsStrExt;
@@ -194,7 +196,7 @@ mod imp {
         if r.0 as isize > 32 {
             Ok(())
         } else {
-            Err(io::Error::other("Kein Programm für diesen Dateityp gefunden."))
+            Err(io::Error::other(t("Kein Programm für diesen Dateityp gefunden.", "No program found for this file type.")))
         }
     }
 
@@ -203,7 +205,7 @@ mod imp {
     /// fragt Windows vor dem endgültigen Löschen selbst nach.
     pub fn trash(owner: isize, paths: &[PathBuf]) -> Result<(), String> {
         if paths.is_empty() || paths.iter().any(|p| !p.exists()) {
-            return Err("Die Datei oder den Ordner gibt es nicht mehr.".into());
+            return Err(t("Die Datei oder den Ordner gibt es nicht mehr.", "The file or folder no longer exists.").into());
         }
         let mut from: Vec<u16> = vec![];
         for p in paths {
@@ -230,21 +232,21 @@ mod imp {
             (code, aborted)
         })
         .join()
-        .map_err(|_| "Löschen fehlgeschlagen.".to_string())?;
+        .map_err(|_| t("Löschen fehlgeschlagen.", "Deletion failed.").to_string())?;
         if aborted || code == 1223 {
-            return Err("Löschen abgebrochen.".into());
+            return Err(t("Löschen abgebrochen.", "Deletion cancelled.").into());
         }
         match code {
             0 => Ok(()),
             // Zugriff verweigert / wird von einem anderen Prozess benutzt
-            5 | 32 | 0x78 => Err("Löschen nicht möglich. Die Datei oder der Ordner ist noch in einem anderen Programm geöffnet.".into()),
-            c => Err(format!("Löschen fehlgeschlagen (Windows-Fehler {c}).")),
+            5 | 32 | 0x78 => Err(t("Löschen nicht möglich. Die Datei oder der Ordner ist noch in einem anderen Programm geöffnet.", "Cannot delete. The file or folder is still open in another program.").into()),
+            c => Err(format!("{} {c}).", t("Löschen fehlgeschlagen (Windows-Fehler", "Deletion failed (Windows error"))),
         }
     }
 
     // ---------------------------------------------------------------- Zwischenablage
     fn clip_err(e: impl std::fmt::Display) -> String {
-        format!("Zwischenablage nicht verfügbar: {e}")
+        format!("{}: {e}", t("Zwischenablage nicht verfügbar", "Clipboard not available"))
     }
 
     /// Dateien so ablegen, dass man sie auch im Explorer einfügen kann.
@@ -269,6 +271,120 @@ mod imp {
 
     pub fn clipboard_text() -> String {
         clipboard_win::get_clipboard(clipboard_win::formats::Unicode).unwrap_or_default()
+    }
+
+    // ---------------------------------------------------------------- Registrierung
+    use windows::Win32::System::Registry::{
+        RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ,
+        RRF_RT_REG_SZ,
+    };
+    use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+
+    fn reg_get(hive: HKEY, key: &str, name: &str) -> Option<String> {
+        let (k, n) = (wide(OsStr::new(key)), wide(OsStr::new(name)));
+        let mut buf = vec![0u16; 2048];
+        let mut len = (buf.len() * 2) as u32;
+        let r = unsafe {
+            RegGetValueW(hive, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len))
+        };
+        r.is_ok().then(|| from_wide(&buf))
+    }
+
+    fn reg_set(key: &str, name: &str, value: &str) -> Result<(), String> {
+        let (k, n, v) = (wide(OsStr::new(key)), wide(OsStr::new(name)), wide(OsStr::new(value)));
+        unsafe {
+            RegSetKeyValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()), REG_SZ.0, Some(v.as_ptr().cast()), (v.len() * 2) as u32)
+        }
+        .ok()
+        .map_err(|e| e.to_string())
+    }
+
+    fn reg_del(key: &str, name: &str) {
+        let (k, n) = (wide(OsStr::new(key)), wide(OsStr::new(name)));
+        let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr())) };
+    }
+
+    fn exe() -> Result<String, String> {
+        std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).map_err(|e| e.to_string())
+    }
+
+    const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    const RUN_NAME: &str = "FusionLauncher";
+
+    pub fn autostart() -> bool {
+        reg_get(HKEY_CURRENT_USER, RUN, RUN_NAME).is_some()
+    }
+    pub fn set_autostart(on: bool) -> Result<(), String> {
+        if on {
+            return reg_set(RUN, RUN_NAME, &format!("\"{}\" --hidden", exe()?));
+        }
+        reg_del(RUN, RUN_NAME);
+        Ok(())
+    }
+
+    const PROGID: &str = "FusionLauncher.f3d";
+    const EXT: &str = r"Software\Classes\.f3d";
+    const PREVIOUS: &str = "FusionLauncher.previous";
+
+    /// (Launcher ist eingetragen, der Benutzer hat in Windows ein anderes Programm festgelegt)
+    pub fn f3d_default() -> (bool, bool) {
+        let choice = reg_get(
+            HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.f3d\UserChoice",
+            "ProgId",
+        );
+        let ours = reg_get(HKEY_CURRENT_USER, EXT, "").as_deref() == Some(PROGID);
+        match choice {
+            Some(c) if c == PROGID => (true, false),
+            Some(_) => (false, true),
+            None => (ours, false),
+        }
+    }
+
+    /// Doppelklick auf .f3d öffnet den Launcher. Nur für diesen Benutzer; der
+    /// vorherige Eintrag wird gemerkt und beim Ausschalten wiederhergestellt.
+    pub fn set_f3d_default(on: bool) -> Result<(), String> {
+        let before = reg_get(HKEY_CURRENT_USER, EXT, "").filter(|x| !x.is_empty());
+        if on {
+            let x = exe()?;
+            let cls = format!(r"Software\Classes\{PROGID}");
+            reg_set(&cls, "", "Fusion Design")?;
+            reg_set(&format!(r"{cls}\DefaultIcon"), "", &format!("\"{x}\",0"))?;
+            reg_set(&format!(r"{cls}\shell\open\command"), "", &format!("\"{x}\" \"%1\""))?;
+            reg_set(&format!(r"{EXT}\OpenWithProgids"), PROGID, "")?;
+            if let Some(b) = before.filter(|b| b != PROGID) {
+                reg_set(EXT, PREVIOUS, &b)?;
+            }
+            reg_set(EXT, "", PROGID)?;
+        } else if before.as_deref() == Some(PROGID) {
+            match reg_get(HKEY_CURRENT_USER, EXT, PREVIOUS) {
+                Some(p) => reg_set(EXT, "", &p)?,
+                None => reg_del(EXT, ""),
+            }
+            reg_del(EXT, PREVIOUS);
+        }
+        unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+        Ok(())
+    }
+
+    /// Windows-Einstellungen, Seite «Standard-Apps»
+    pub fn open_default_apps() -> io::Result<()> {
+        open_with_default(Path::new("ms-settings:defaultapps"))
+    }
+
+    pub fn os_version() -> String {
+        let k = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+        let g = |n: &str| reg_get(HKEY_LOCAL_MACHINE, k, n).unwrap_or_default();
+        format!("{} {} (Build {})", g("ProductName"), g("DisplayVersion"), g("CurrentBuild"))
+    }
+
+    pub fn program_dirs() -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
+        if let Some(l) = std::env::var_os("LOCALAPPDATA") {
+            v.push(PathBuf::from(l).join("Programs"));
+        }
+        v.dedup();
+        v
     }
 }
 
@@ -320,11 +436,32 @@ mod imp {
     pub fn clipboard_text() -> String {
         TEXT.lock().unwrap().clone()
     }
+    pub fn autostart() -> bool {
+        false
+    }
+    pub fn set_autostart(_: bool) -> Result<(), String> {
+        Ok(())
+    }
+    pub fn f3d_default() -> (bool, bool) {
+        (false, false)
+    }
+    pub fn set_f3d_default(_: bool) -> Result<(), String> {
+        Ok(())
+    }
+    pub fn open_default_apps() -> io::Result<()> {
+        Ok(())
+    }
+    pub fn os_version() -> String {
+        std::env::consts::OS.into()
+    }
+    pub fn program_dirs() -> Vec<PathBuf> {
+        vec![]
+    }
 }
 
 pub use imp::{
-    clipboard_files, clipboard_text, copy_files, copy_text, focus_fusion, open_folder, open_with_default, resolve_lnk,
-    reveal, spawn_detached, trash,
+    autostart, clipboard_files, clipboard_text, copy_files, copy_text, f3d_default, focus_fusion, open_default_apps, open_folder,
+    open_with_default, os_version, program_dirs, resolve_lnk, reveal, set_autostart, set_f3d_default, spawn_detached, trash,
 };
 
 // Greift auf Papierkorb und Zwischenablage zu, darum nur auf Wunsch:

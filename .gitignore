@@ -5,3 +5,4 @@ __pycache__/
 .vscode/
 .idea/
 bridge-token
+src-tauri/gen/

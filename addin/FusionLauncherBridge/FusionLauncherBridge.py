@@ -34,17 +34,21 @@ import shutil
 import re
 import time
 import secrets
-from datetime import datetime
+import struct
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # ---------------------------------------------------------------- Einstellungen
-VERSION = "0.1.3"
+VERSION = "0.2.0"
 APP_DIR_NAME = "FusionLauncher"
 PORT = 47890
 WORKSPACE_PROJECT = "FusionLauncher Workspace"
 WRITEBACK_MINUTES = 5          # periodisches Zurückschreiben
 TIMER_SECONDS = 30             # wie oft der Timer prüft
-HISTORY_KEEP = 10              # wie viele alte Versionen lokal behalten
+HISTORY_KEEP = 10              # die neusten Versionen bleiben immer ...
+HISTORY_DAYS = 30              # ... dazu eine pro Tag (so viele Tage zurück) ...
+HISTORY_WEEKS = 52             # ... und eine pro Woche. Benannte bleiben für immer.
+PREVIEW_MAX_BODIES = 40        # darüber wird die Vorschau als Ganzes exportiert
 SIDECAR_DIR = ".fusionlauncher"
 
 REQUEST_EVENT_ID = "FusionLauncherBridge_Request"
@@ -83,6 +87,15 @@ def log(msg):
             f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S}  {msg}\n")
     except Exception:
         pass
+
+
+def T(de, en):
+    """Meldung in der Sprache, die im Launcher eingestellt ist."""
+    try:
+        with open(os.path.join(config_dir(), "launcher-settings.json"), "r", encoding="utf-8") as f:
+            return en if json.load(f).get("uiLanguage") == "en" else de
+    except Exception:
+        return de
 
 
 def key_for(path):
@@ -142,7 +155,7 @@ def get_design(doc):
     prod = doc.products.itemByProductType("DesignProductType")
     design = adsk.fusion.Design.cast(prod)
     if not design:
-        raise RuntimeError("Dokument enthält kein Fusion-Design.")
+        raise RuntimeError(T("Dokument enthält kein Fusion-Design.", "The document contains no Fusion design."))
     return design
 
 
@@ -231,14 +244,102 @@ def export_previews(doc, design, path, fit_view):
         log("Thumbnail: " + traceback.format_exc())
     # grobes Vorschau-STL für den 3D-Viewer im Launcher
     try:
-        em = design.exportManager
-        opts = em.createSTLExportOptions(design.rootComponent, os.path.join(sc, "preview.stl"))
-        opts.meshRefinement = adsk.fusion.MeshRefinementSettings.MeshRefinementLow
-        opts.isBinaryFormat = True
-        em.execute(opts)
+        if not export_body_preview(design, sc):
+            em = design.exportManager
+            opts = em.createSTLExportOptions(design.rootComponent, os.path.join(sc, "preview.stl"))
+            opts.meshRefinement = adsk.fusion.MeshRefinementSettings.MeshRefinementLow
+            opts.isBinaryFormat = True
+            em.execute(opts)
+            remove_quiet(os.path.join(sc, "bodies.json"))
     except Exception:
         log("Vorschau-STL: " + traceback.format_exc())
     write_meta(path)
+
+
+def remove_quiet(p):
+    try:
+        os.remove(p)
+    except OSError:
+        pass
+
+
+def read_triangles(path):
+    """Dreiecke einer binären STL als Bytes (50 pro Dreieck), sonst None."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if len(data) < 84:
+        return None
+    n = struct.unpack_from("<I", data, 80)[0]
+    return data[84:] if len(data) == 84 + n * 50 else None
+
+
+def sits_right(tri, body):
+    """Liegt das exportierte Netz dort, wo der Körper im Modell liegt (in mm)?
+    Sonst wären die Körper in der zusammengesetzten Vorschau verschoben."""
+    lo, hi = [float("inf")] * 3, [float("-inf")] * 3
+    for t in struct.iter_unpack("<12fH", tri):
+        for i in range(3):
+            lo[i] = min(lo[i], t[3 + i], t[6 + i], t[9 + i])
+            hi[i] = max(hi[i], t[3 + i], t[6 + i], t[9 + i])
+    box = body.boundingBox
+    a, b = box.minPoint, box.maxPoint          # Fusion rechnet intern in cm
+    want_lo, want_hi = [a.x * 10, a.y * 10, a.z * 10], [b.x * 10, b.y * 10, b.z * 10]
+    tol = 0.5 + 0.03 * max(h - l for l, h in zip(want_lo, want_hi))
+    return all(abs(x - y) <= tol for x, y in zip(lo + hi, want_lo + want_hi))
+
+
+def only_solids(design):
+    """Nur wenn alles Sichtbare Volumenkörper sind, darf die Vorschau körperweise entstehen –
+    sonst würden Flächen und Netze in der Vorschau fehlen."""
+    for comp in design.allComponents:
+        if comp.meshBodies.count:
+            return False
+        for b in comp.bRepBodies:
+            if b.isVisible and not b.isSolid:
+                return False
+    return True
+
+
+def export_body_preview(design, sc):
+    """Vorschau körperweise: preview.stl enthält alle Körper hintereinander, bodies.json
+    sagt, welche Dreiecke zu welchem Körper gehören (zum Ein-/Ausblenden im Launcher).
+    Liefert False, wenn das nicht geht – dann wird das Modell als Ganzes exportiert."""
+    tmp = os.path.join(sc, "~body.stl")
+    try:
+        bodies = collect_bodies(design)
+        if not bodies or len(bodies) > PREVIEW_MAX_BODIES or not only_solids(design):
+            return False
+        em = design.exportManager
+        parts, index, start = [], [], 0
+        for body, name in bodies:
+            opts = em.createSTLExportOptions(body, tmp)
+            opts.meshRefinement = adsk.fusion.MeshRefinementSettings.MeshRefinementLow
+            opts.isBinaryFormat = True
+            try:
+                opts.unitType = adsk.fusion.DistanceUnits.MillimeterDistanceUnits
+            except Exception:
+                pass
+            tri = read_triangles(tmp) if em.execute(opts) and os.path.exists(tmp) else None
+            remove_quiet(tmp)
+            if not tri or not sits_right(tri, body):
+                return False
+            n = len(tri) // 50
+            parts.append(tri)
+            index.append({"name": name, "start": start, "count": n})
+            start += n
+        target = os.path.join(sc, "preview.stl")
+        with open(target + ".tmp", "wb") as f:
+            f.write(b"Fusion Launcher".ljust(80, b" ") + struct.pack("<I", start))
+            for p in parts:
+                f.write(p)
+        os.replace(target + ".tmp", target)
+        with open(os.path.join(sc, "bodies.json"), "w", encoding="utf-8") as f:
+            json.dump({"triangles": start, "bodies": index}, f)
+        return True
+    except Exception:
+        log("Körper-Vorschau: " + traceback.format_exc())
+        remove_quiet(tmp)
+        return False
 
 
 def write_meta(path):
@@ -258,23 +359,91 @@ def write_meta(path):
         log("meta.json: " + traceback.format_exc())
 
 
+def parse_stamp(name):
+    """Zeitpunkt aus  Teil_20261216-083000.f3d , sonst None."""
+    m = re.search(r"_(\d{8}-\d{6})\.f3d$", name, re.I)
+    try:
+        return datetime.strptime(m.group(1), "%Y%m%d-%H%M%S") if m else None
+    except ValueError:
+        return None
+
+
+def versions_to_drop(names, labeled, now):
+    """Welche Versionen weg dürfen. Bleiben: benannte, die neusten HISTORY_KEEP,
+    die letzte jedes Tages und die letzte jeder Woche."""
+    dated = sorted(((parse_stamp(n), n) for n in names if n not in labeled and parse_stamp(n)), reverse=True)
+    keep = {n for _, n in dated[:HISTORY_KEEP]}
+    days, weeks = set(), set()
+    for t, n in dated:
+        day, week = t.date(), tuple(t.isocalendar())[:2]
+        if day not in days and now - t <= timedelta(days=HISTORY_DAYS):
+            keep.add(n)
+        if week not in weeks and now - t <= timedelta(weeks=HISTORY_WEEKS):
+            keep.add(n)
+        days.add(day)
+        weeks.add(week)
+    return [n for _, n in dated if n not in keep]
+
+
+def version_labels(hist):
+    """Namen aus versions.json. None = Datei unlesbar, dann wird nichts aufgeräumt."""
+    p = os.path.join(hist, "versions.json")
+    if not os.path.exists(p):
+        return set()
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            return set(json.load(f).keys())
+    except Exception:
+        return None
+
+
+def prune_history(hist):
+    labeled = version_labels(hist)
+    if labeled is None:
+        log(f"versions.json unlesbar, nichts aufgeräumt: {hist}")
+        return
+    names = [f for f in os.listdir(hist) if f.lower().endswith(".f3d")]
+    for n in versions_to_drop(names, labeled, datetime.now()):
+        remove_quiet(os.path.join(hist, n))
+        shutil.rmtree(os.path.join(hist, SIDECAR_DIR, os.path.splitext(n)[0]), ignore_errors=True)
+
+
 def keep_history(path):
     if not os.path.exists(path):
         return
-    hist = os.path.join(sidecar_for(path), "history")
+    sc = sidecar_for(path)
+    hist = os.path.join(sc, "history")
     os.makedirs(hist, exist_ok=True)
     stem = os.path.splitext(os.path.basename(path))[0]
-    shutil.copy2(path, os.path.join(hist, f"{stem}_{datetime.now():%Y%m%d-%H%M%S}.f3d"))
-    old = sorted(f for f in os.listdir(hist) if f.endswith(".f3d"))
-    for f in old[:-HISTORY_KEEP]:
-        try:
-            os.remove(os.path.join(hist, f))
-        except Exception:
-            pass
+    # derselbe Stand liegt schon als neuste Version da -> nicht doppelt ablegen
+    dated = sorted((parse_stamp(f), f) for f in os.listdir(hist) if parse_stamp(f))
+    if dated:
+        last = os.path.join(hist, dated[-1][1])
+        if os.path.getsize(last) == os.path.getsize(path) and file_hash(last) == file_hash(path):
+            return
+    name = f"{stem}_{datetime.now():%Y%m%d-%H%M%S}"
+    shutil.copy2(path, os.path.join(hist, name + ".f3d"))
+    # Vorschau dieses Standes mitnehmen (für den 3D-Vergleich), falls sie aktuell ist
+    try:
+        with open(os.path.join(sc, "meta.json"), "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        st = os.stat(path)
+        if meta.get("sourceSize") == st.st_size and abs(meta.get("sourceMtime", 0) - st.st_mtime) < 2:
+            vs = os.path.join(hist, SIDECAR_DIR, name)
+            os.makedirs(vs, exist_ok=True)
+            for n in ("thumb.png", "preview.stl", "bodies.json"):
+                if os.path.exists(os.path.join(sc, n)):
+                    shutil.copy2(os.path.join(sc, n), os.path.join(vs, n))
+    except Exception:
+        pass
+    prune_history(hist)
 
 
-def writeback(entry_key, doc, reason, previews=True):
-    """Schreibt das Fusion-Dokument als .f3d in die lokale Datei zurück."""
+def writeback(entry_key, doc, reason, previews=True, unchanged=False):
+    """Schreibt das Fusion-Dokument als .f3d in die lokale Datei zurück.
+    unchanged: seit dem letzten Mal wurde nichts geändert. Geschrieben wird trotzdem
+    (sicher ist sicher), aber ohne neue Version und mit dem alten Änderungsdatum –
+    sonst gälten die STL-Exporte nach jedem Öffnen und Schliessen als veraltet."""
     entry = _state["entries"][entry_key]
     path = entry["path"]
     design = get_design(doc)
@@ -287,10 +456,14 @@ def writeback(entry_key, doc, reason, previews=True):
     em = design.exportManager
     opts = em.createFusionArchiveExportOptions(tmp)
     if not em.execute(opts) or not os.path.exists(tmp) or os.path.getsize(tmp) == 0:
-        raise RuntimeError("Export als .f3d fehlgeschlagen.")
+        raise RuntimeError(T("Export als .f3d fehlgeschlagen.", "Export as .f3d failed."))
 
-    keep_history(path)
+    old = os.stat(path) if unchanged and os.path.exists(path) else None
+    if not old:
+        keep_history(path)
     os.replace(tmp, path)          # atomar: nie eine halbe Datei im Archiv
+    if old:
+        os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
 
     entry["lastWriteback"] = time.time()
     entry["lastWritebackReason"] = reason
@@ -319,6 +492,16 @@ def needs_writeback(entry, doc):
     except Exception:
         pass
     return False
+
+
+def surely_unchanged(entry, doc):
+    """Nur True, wenn eindeutig nichts geändert wurde. Im Zweifel False."""
+    try:
+        return (not entry.get("dirtySinceWriteback") and entry.get("lastVersion") is not None
+                and not doc.isModified and doc.isSaved
+                and doc.dataFile.versionNumber == entry["lastVersion"])
+    except Exception:
+        return False
 
 
 def with_temp_document(path, fn):
@@ -418,7 +601,7 @@ def _track(path, doc):
     finally:
         _suppress_saved_event = False
     if not ok:
-        raise RuntimeError("Arbeitskopie konnte nicht in der Cloud gespeichert werden.")
+        raise RuntimeError(T("Arbeitskopie konnte nicht in der Cloud gespeichert werden.", "The working copy could not be saved to the cloud."))
     _state["entries"][k] = {
         "path": os.path.abspath(path),
         "dataFileId": doc.dataFile.id,
@@ -459,7 +642,7 @@ def req_open(p):
         save_state()
 
     if not os.path.exists(path):
-        raise RuntimeError(f"Datei nicht gefunden: {path}")
+        raise RuntimeError(T("Datei nicht gefunden: ", "File not found: ") + path)
 
     im = app.importManager
     doc = im.importToNewDocument(im.createFusionArchiveImportOptions(path))
@@ -477,7 +660,7 @@ def req_new(p):
     if not path.lower().endswith(".f3d"):
         path += ".f3d"
     if os.path.exists(path):
-        raise RuntimeError("Datei existiert bereits.")
+        raise RuntimeError(T("Datei existiert bereits.", "The file already exists."))
     doc = app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType)
     k = _track(path, doc)
     writeback(k, doc, "neu", previews=False)
@@ -538,26 +721,36 @@ def collect_bodies(design):
     return out
 
 
+def req_bodies(p):
+    """Namen aller Körper, die der STL-Export anbietet."""
+    def names(doc):
+        return {"ok": True, "bodies": [n for _, n in collect_bodies(get_design(doc))]}
+    doc = find_open_doc(key_for(p["path"]))
+    return names(doc) if doc else with_temp_document(p["path"], names)
+
+
 def req_export_stl(p):
-    """Exportiert jeden Körper einzeln als STL (wie 'Als Netz exportieren')."""
+    """Exportiert Körper einzeln als STL (wie 'Als Netz exportieren') in den Ordner outDir.
+    Löscht dort nichts: der Launcher übergibt einen leeren Zwischenordner und legt die
+    Dateien danach selbst ab. bodies = nur diese Körper (Namen aus req_bodies)."""
     path = p["path"]
     out_dir = p.get("outDir") or os.path.join(
         os.path.dirname(path), "STL", os.path.splitext(os.path.basename(path))[0])
     refinement = _refinement(p.get("quality"))
+    wanted = p.get("bodies")
 
     def do_export(doc):
         design = get_design(doc)
         bodies = collect_bodies(design)
+        total = len(bodies)
+        if wanted:
+            bodies = [x for x in bodies if x[1] in wanted]
+            if not bodies and total:
+                raise RuntimeError(T("Die gewählten Körper gibt es im Modell nicht mehr.",
+                                     "The selected bodies no longer exist in the model."))
         if not bodies:
-            raise RuntimeError("Das Modell enthält keine Volumenkörper.")
+            raise RuntimeError(T("Das Modell enthält keine Volumenkörper.", "The model contains no solid bodies."))
         os.makedirs(out_dir, exist_ok=True)
-        # alte Exporte entfernen, damit umbenannte/gelöschte Körper nicht liegen bleiben
-        for f in os.listdir(out_dir):
-            if f.lower().endswith(".stl"):
-                try:
-                    os.remove(os.path.join(out_dir, f))
-                except Exception:
-                    pass
         em = design.exportManager
         files, failed = [], []
         for body, name in bodies:
@@ -574,12 +767,16 @@ def req_export_stl(p):
                 log(f"STL-Export '{name}': {ex}")
                 failed.append(name)
         if not files:
-            raise RuntimeError("STL-Export fehlgeschlagen.")
+            raise RuntimeError(T("STL-Export fehlgeschlagen.", "STL export failed."))
         log(f"STL exportiert ({len(files)} Körper): {out_dir}")
-        return {"ok": True, "outDir": out_dir, "files": files, "failed": failed}
+        return {"ok": True, "outDir": out_dir, "files": files, "failed": failed, "total": total}
 
-    doc = find_open_doc(key_for(path))
+    k = key_for(path)
+    doc = find_open_doc(k)
     if doc:
+        # zuerst lokal sichern, damit Export und .f3d denselben Stand haben
+        if needs_writeback(_state["entries"][k], doc):
+            writeback(k, doc, "export", previews=(app.activeDocument == doc))
         return do_export(doc)
     return with_temp_document(path, do_export)
 
@@ -605,7 +802,7 @@ def req_discard(p):
     if not entry:
         return {"ok": True}
     if find_open_doc(k):
-        raise RuntimeError("Datei ist noch in Fusion geöffnet – bitte zuerst schliessen.")
+        raise RuntimeError(T("Datei ist noch in Fusion geöffnet – bitte zuerst schliessen.", "The file is still open in Fusion – please close it first."))
     delete_cloud_copy(entry)
     del _state["entries"][k]
     save_state()
@@ -618,6 +815,7 @@ ROUTES = {
     "new": req_new,
     "writeback": req_writeback,
     "export-stl": req_export_stl,
+    "bodies": req_bodies,
     "previews": req_previews,
     "discard": req_discard,
 }
@@ -730,7 +928,8 @@ class DocClosingHandler(adsk.core.DocumentEventHandler):
                 return
             # letzten Stand (auch ungespeicherte Änderungen) sichern
             try:
-                writeback(k, doc, "geschlossen", previews=False)
+                writeback(k, doc, "geschlossen", previews=False,
+                          unchanged=surely_unchanged(_state["entries"][k], doc))
                 _state["entries"][k]["state"] = "closed"
             except Exception as ex:
                 log(f"Zurückschreiben beim Schliessen fehlgeschlagen – Cloud-Kopie bleibt erhalten: {ex}")
@@ -762,13 +961,13 @@ class WritebackCmdExecute(adsk.core.CommandEventHandler):
         doc = app.activeDocument
         k = key_for_doc(doc)
         if not k:
-            ui.messageBox("Dieses Dokument wurde nicht über den Fusion Launcher geöffnet.")
+            ui.messageBox(T("Dieses Dokument wurde nicht über den Fusion Launcher geöffnet.", "This document was not opened via Fusion Launcher."))
             return
         try:
             writeback(k, doc, "manuell")
-            ui.messageBox("Lokal gespeichert:\n" + _state["entries"][k]["path"])
+            ui.messageBox(T("Lokal gespeichert:\n", "Saved locally:\n") + _state["entries"][k]["path"])
         except Exception as ex:
-            ui.messageBox("Fehler beim lokalen Speichern:\n" + str(ex))
+            ui.messageBox(T("Fehler beim lokalen Speichern:\n", "Saving locally failed:\n") + str(ex))
 
 
 # ================================================================ HTTP-Server (läuft im Hintergrund-Thread)
@@ -780,7 +979,7 @@ def dispatch(route, payload, timeout):
     try:
         app.fireCustomEvent(REQUEST_EVENT_ID, rid)
         if not job["done"].wait(timeout):
-            return 504, {"ok": False, "error": "Fusion ist beschäftigt (Timeout)."}
+            return 504, {"ok": False, "error": T("Fusion ist beschäftigt (Timeout).", "Fusion is busy (timeout).")}
         return (200 if job["result"].get("ok") else 500), job["result"]
     finally:
         with _pending_lock:
@@ -871,8 +1070,9 @@ def run(context):
         cmd_def = ui.commandDefinitions.itemById(CMD_WRITEBACK_ID)
         if not cmd_def:
             cmd_def = ui.commandDefinitions.addButtonDefinition(
-                CMD_WRITEBACK_ID, "Lokal speichern (Fusion Launcher)",
-                "Schreibt das aktuelle Dokument sofort in die lokale .f3d-Datei zurück.")
+                CMD_WRITEBACK_ID, T("Lokal speichern (Fusion Launcher)", "Save locally (Fusion Launcher)"),
+                T("Schreibt das aktuelle Dokument sofort in die lokale .f3d-Datei zurück.",
+                  "Writes the current document back to the local .f3d file immediately."))
         h = WritebackCmdCreated(); cmd_def.commandCreated.add(h); _handlers.append(h)
         panel = ui.allToolbarPanels.itemById("SolidScriptsAddinsPanel")
         if panel and not panel.controls.itemById(CMD_WRITEBACK_ID):
@@ -890,7 +1090,7 @@ def run(context):
     except Exception:
         log("run: " + traceback.format_exc())
         if ui:
-            ui.messageBox("Fusion Launcher Bridge konnte nicht starten:\n" + traceback.format_exc())
+            ui.messageBox(T("Fusion Launcher Bridge konnte nicht starten:\n", "Fusion Launcher Bridge could not start:\n") + traceback.format_exc())
 
 
 def stop(context):

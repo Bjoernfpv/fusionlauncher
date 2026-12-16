@@ -14,7 +14,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 fl-core = { path = "../core" }
-tauri = { version = "2", features = ["protocol-asset"] }
+tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -22,13 +22,23 @@ notify = { version = "8", default-features = false }
 rfd = { version = "0.15", default-features = false, features = ["common-controls-v6"] }
 
 [target.'cfg(windows)'.dependencies]
+# Updates vom eigenen Server über die TLS-Bibliothek von Windows
+native-tls = "0.2"
+ureq = { version = "2", default-features = false, features = ["native-tls"] }
 clipboard-win = "5"
 windows = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_System_Com",
+  "Win32_System_Registry",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_Storage_FileSystem",
   "Win32_UI_Shell",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(not(windows))'.dependencies]
+ureq = { version = "2", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"

@@ -17,12 +17,15 @@ TARGET=x86_64-pc-windows-gnu
 
 echo "==> Tests der Kernlogik"
 cargo test -p fl-core --quiet
+python3 tests/test_addin.py
+node tests/check_i18n.mjs
 
 echo "==> Kompilieren ($TARGET, $VERSION)"
-cargo build --release --target "$TARGET" -p fusion-launcher
+# CARGO_FLAGS: z.B. "-Zbuild-std=std,panic_unwind", wenn rustup das Windows-Ziel nicht laden kann
+cargo build --release --target "$TARGET" -p fusion-launcher ${CARGO_FLAGS:-}
 
 STAGE=target/installer-stage
-rm -rf "$STAGE"
+rm -rf "$STAGE" dist/portable
 mkdir -p "$STAGE/app" "$STAGE/addin" dist/portable
 cp "target/$TARGET/release/fusion-launcher.exe" "$STAGE/app/Fusion Launcher.exe"
 # Nur nötig, falls der Build die WebView2-Ladebibliothek dynamisch braucht

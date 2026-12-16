@@ -5,21 +5,25 @@
 //! Pfade, die App verschiebt sie anschliessend in den Papierkorb.
 
 use crate::library::{
-    clean_name, has_ext, is_hidden, is_stl_dir, library_root_of, norm, project_of, rel_parts, s, sidecar_for, stem,
+    clean_name, has_ext, is_hidden, is_other, is_stl_dir, library_root_of, norm, project_of, rel_parts, s, sidecar_for, stem,
     stl_dir_for,
 };
-use crate::{F3D_DIR, SIDECAR, STL_DIR};
+use crate::info;
+use crate::lang::t;
+use crate::{F3D_DIR, FILES_DIR, SIDECAR, STL_DIR};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 type R<T> = Result<T, String>;
 
-const OUTSIDE: &str = "Die Datei liegt nicht in einem Arbeitsordner des Launchers.";
+fn outside() -> String {
+    t("Die Datei liegt nicht in einem Arbeitsordner des Launchers.", "The file is not in one of the launcher's work folders.").into()
+}
 
 fn io(e: std::io::Error) -> String {
     match e.kind() {
         std::io::ErrorKind::PermissionDenied => {
-            "Zugriff verweigert. Ist die Datei oder der Ordner noch in einem anderen Programm geöffnet?".into()
+            t("Zugriff verweigert. Ist die Datei oder der Ordner noch in einem anderen Programm geöffnet?", "Access denied. Is the file or folder still open in another program?").into()
         }
         _ => e.to_string(),
     }
@@ -31,20 +35,30 @@ fn no_tricks(p: &Path) -> bool {
 
 // ------------------------------------------------------------------ Prüfungen
 /// Design oder Netz innerhalb eines Arbeitsordners?
-fn check_model<'a>(file: &Path, folders: &'a [String]) -> R<&'a String> {
-    if !(has_ext(file, "f3d") || has_ext(file, "stl")) {
-        return Err("Nur .f3d- und .stl-Dateien.".into());
+pub(crate) fn check_model<'a>(file: &Path, folders: &'a [String]) -> R<&'a String> {
+    if !(has_ext(file, "f3d") || has_ext(file, "stl") || is_other(file)) {
+        return Err(t("Dieser Dateityp wird nicht unterstützt.", "This file type is not supported.").into());
     }
-    let root = library_root_of(file, folders).filter(|_| no_tricks(file)).ok_or(OUTSIDE)?;
-    if !file.is_file() {
-        return Err("Die Datei gibt es nicht mehr.".into());
+    let root = library_root_of(file, folders).filter(|_| no_tricks(file)).ok_or_else(outside)?;
+    // versteckte Ordner (Vorschau, Versionen) sind für Dateiaktionen tabu
+    let hidden = rel_parts(file, Path::new(root)).unwrap_or_default().iter().any(|x| is_hidden(x));
+    if hidden || !file.is_file() {
+        return Err(t("Die Datei gibt es nicht mehr.", "The file no longer exists.").into());
     }
     Ok(root)
 }
 
+/// Design (.f3d) innerhalb eines Arbeitsordners?
+pub fn check_design(file: &Path, folders: &[String]) -> R<()> {
+    if !has_ext(file, "f3d") {
+        return Err(t("Dieser Dateityp wird nicht unterstützt.", "This file type is not supported.").into());
+    }
+    check_model(file, folders).map(|_| ())
+}
+
 /// Ein Projekt ist immer ein direkter Unterordner eines Arbeitsordners.
-fn check_project<'a>(dir: &Path, folders: &'a [String]) -> R<&'a String> {
-    let bad = || "Das ist kein Projektordner des Launchers.".to_string();
+pub(crate) fn check_project<'a>(dir: &Path, folders: &'a [String]) -> R<&'a String> {
+    let bad = || t("Das ist kein Projektordner des Launchers.", "This is not a project folder of the launcher.").to_string();
     if !no_tricks(dir) {
         return Err(bad());
     }
@@ -62,7 +76,7 @@ fn check_project<'a>(dir: &Path, folders: &'a [String]) -> R<&'a String> {
 /// Ein Projekt, in dem ein anderer Arbeitsordner steckt, nicht löschen oder umbenennen.
 fn no_nested_root(dir: &Path, folders: &[String]) -> R<()> {
     if folders.iter().any(|r| norm(Path::new(r)) == norm(dir) || rel_parts(Path::new(r), dir).is_some()) {
-        return Err("In diesem Projekt liegt ein weiterer Arbeitsordner. Diesen zuerst aus dem Launcher entfernen.".into());
+        return Err(t("In diesem Projekt liegt ein weiterer Arbeitsordner. Diesen zuerst aus dem Launcher entfernen.", "This project contains another work folder. Remove that one from the launcher first.").into());
     }
     Ok(())
 }
@@ -101,7 +115,7 @@ pub fn tidy_after_delete(file: &Path) {
         if in_stl {
             let _ = fs::remove_dir(dir);
         }
-    } else {
+    } else if has_ext(file, "f3d") {
         let _ = fs::remove_dir(dir.join(SIDECAR));
     }
 }
@@ -120,14 +134,14 @@ pub fn rename_file(file: &Path, name: &str, folders: &[String]) -> R<PathBuf> {
     check_model(file, folders)?;
     let clean = clean_name(name);
     if clean.is_empty() || is_hidden(&clean) {
-        return Err("Bitte einen gültigen Namen eingeben.".into());
+        return Err(t("Bitte einen gültigen Namen eingeben.", "Please enter a valid name.").into());
     }
     let ext = file.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
     let to = file.with_file_name(format!("{clean}.{ext}"));
     if to == file {
         return Ok(to);
     }
-    rename_path(file, &to, "Eine Datei mit diesem Namen gibt es schon.")?;
+    rename_path(file, &to, t("Eine Datei mit diesem Namen gibt es schon.", "A file with this name already exists."))?;
     if has_ext(file, "f3d") {
         for (a, b) in [(sidecar_for(file), sidecar_for(&to)), (stl_dir_for(file, folders), stl_dir_for(&to, folders))] {
             if a.is_dir() {
@@ -143,23 +157,24 @@ pub fn rename_project(dir: &Path, name: &str, folders: &[String]) -> R<PathBuf> 
     no_nested_root(dir, folders)?;
     let clean = clean_name(name);
     if clean.is_empty() || is_hidden(&clean) || is_stl_dir(&clean) {
-        return Err("Bitte einen gültigen Namen eingeben.".into());
+        return Err(t("Bitte einen gültigen Namen eingeben.", "Please enter a valid name.").into());
     }
     let to = dir.with_file_name(clean);
     if to != dir {
-        rename_path(dir, &to, "Ein Projekt mit diesem Namen gibt es schon.")?;
+        rename_path(dir, &to, t("Ein Projekt mit diesem Namen gibt es schon.", "A project with this name already exists."))?;
     }
     Ok(to)
 }
 
 // ------------------------------------------------------------------ Kopieren
 /// Freier Name wie im Explorer: "Teil", "Teil - Kopie", "Teil - Kopie (2)" …
-fn free_name(dir: &Path, base: &str, ext: &str) -> PathBuf {
+pub(crate) fn free_name(dir: &Path, base: &str, ext: &str) -> PathBuf {
     let mk = |n: String| dir.join(if ext.is_empty() { n } else { format!("{n}.{ext}") });
+    let copy = t("Kopie", "Copy");
     let mut p = mk(base.to_string());
     let mut i = 1;
     while p.exists() {
-        p = mk(if i == 1 { format!("{base} - Kopie") } else { format!("{base} - Kopie ({i})") });
+        p = mk(if i == 1 { format!("{base} - {copy}") } else { format!("{base} - {copy} ({i})") });
         i += 1;
     }
     p
@@ -188,10 +203,20 @@ fn copy_model(src: &Path, dir: &Path) -> R<PathBuf> {
     if has_ext(src, "f3d") {
         // Vorschau mitnehmen, ältere Versionen gehören zum Original
         let (a, b) = (sidecar_for(src), sidecar_for(&to));
-        for n in ["thumb.png", "preview.stl", "meta.json"] {
+        for n in ["thumb.png", "preview.stl", "bodies.json", "meta.json"] {
             if a.join(n).is_file() && fs::create_dir_all(&b).is_ok() {
                 let _ = fs::copy(a.join(n), b.join(n));
             }
+        }
+        // Tags, Status und Notiz gelten auch für die Kopie, Favorit und Druckprotokoll nicht
+        let old = info::read(src);
+        let new = info::Info { status: old.status, tags: old.tags, note: old.note, ..Default::default() };
+        if new != info::Info::default() {
+            let _ = info::write(&to, &new);
+        }
+        // gleiche Änderungszeit, sonst gilt die mitkopierte Vorschau als veraltet
+        if let Ok(t) = fs::metadata(src).and_then(|m| m.modified()) {
+            let _ = fs::File::options().write(true).open(&to).and_then(|f| f.set_modified(t));
         }
     }
     Ok(to)
@@ -207,7 +232,7 @@ pub fn duplicate_file(file: &Path, folders: &[String]) -> R<PathBuf> {
 /// angenommen, wenn sie selbst Projekte des Launchers sind.
 pub fn paste(sources: &[PathBuf], root: &str, project: &str, folders: &[String]) -> R<Vec<PathBuf>> {
     if !folders.iter().any(|f| f == root) {
-        return Err(OUTSIDE.into());
+        return Err(outside());
     }
     let rootp = Path::new(root);
     let base = if project.is_empty() { rootp.to_path_buf() } else { rootp.join(project) };
@@ -236,35 +261,93 @@ pub fn paste(sources: &[PathBuf], root: &str, project: &str, folders: &[String])
                 _ => stem(src),
             };
             out.push(copy_model(src, &base.join(STL_DIR).join(model))?);
+        } else if is_other(src) && src.is_file() {
+            out.push(copy_model(src, &base.join(FILES_DIR))?);
         }
     }
     if out.is_empty() {
-        return Err("In der Zwischenablage sind keine Designs oder STL-Dateien.".into());
+        return Err(t("Hier lässt sich nichts davon einfügen.", "None of this can be added here.").into());
     }
     Ok(out)
 }
 
-// ------------------------------------------------------------------ STL-Namen
-/// Benennt frisch exportierte STL-Dateien nach dem Projekt:
-/// ein Körper -> `<Projekt>.stl`, mehrere -> `<Projekt>_<Körper>.stl`.
-/// Designs ohne Projekt bekommen den Namen des Designs.
-pub fn name_exports(design: &Path, files: &[PathBuf], folders: &[String]) -> Vec<PathBuf> {
-    let project = library_root_of(design, folders).map(|r| project_of(design, Path::new(r))).unwrap_or_default();
-    let base = if project.is_empty() { stem(design) } else { project };
-    files
-        .iter()
-        .map(|f| {
-            let want = if files.len() == 1 { base.clone() } else { format!("{base}_{}", stem(f)) };
-            let mut to = f.with_file_name(format!("{want}.stl"));
+// ------------------------------------------------------------------ Verschieben
+/// Umbenennen, über Laufwerksgrenzen hinweg kopieren und danach entfernen.
+fn move_path(from: &Path, to: &Path) -> R<()> {
+    if let Some(d) = to.parent() {
+        fs::create_dir_all(d).map_err(io)?;
+    }
+    let first = match fs::rename(from, to) {
+        Ok(()) => return Ok(()),
+        Err(e) => e,
+    };
+    if first.kind() != std::io::ErrorKind::CrossesDevices {
+        return Err(io(first));
+    }
+    if from.is_dir() {
+        copy_dir(from, to).map_err(io)?;
+        fs::remove_dir_all(from).map_err(io)
+    } else {
+        let t = fs::metadata(from).and_then(|m| m.modified()).map_err(io)?;
+        fs::copy(from, to).map_err(io)?;
+        let _ = fs::File::options().write(true).open(to).and_then(|f| f.set_modified(t));
+        fs::remove_file(from).map_err(io)
+    }
+}
+
+/// Verschiebt Dateien in ein anderes Projekt ("" = direkt in den Arbeitsordner).
+/// Designs nehmen Vorschau, Versionen, Angaben und ihren STL-Ordner mit.
+pub fn move_files(files: &[PathBuf], root: &str, project: &str, folders: &[String]) -> R<Vec<PathBuf>> {
+    if !folders.iter().any(|f| f == root) {
+        return Err(outside());
+    }
+    let base = if project.is_empty() { PathBuf::from(root) } else { Path::new(root).join(project) };
+    if !project.is_empty() {
+        check_project(&base, folders)?;
+    }
+    for f in files {
+        check_model(f, folders)?;
+    }
+    let mut out = vec![];
+    for src in files {
+        let own = library_root_of(src, folders).map(|r| (r.clone(), project_of(src, Path::new(r))));
+        if own.as_ref().map(|(r, p)| r == root && norm(Path::new(p)) == norm(Path::new(project))).unwrap_or(false) {
+            continue; // liegt schon dort
+        }
+        let ext = src.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+        if has_ext(src, "f3d") {
+            let f3d = base.join(F3D_DIR);
+            let dir = if f3d.is_dir() { f3d } else { base.clone() };
+            // freier Name, zu dem es auch noch keinen Versions- oder STL-Ordner gibt
+            let mut to = free_name(&dir, &stem(src), &ext);
             let mut i = 2;
-            while to.exists() && norm(&to) != norm(f) {
-                to = f.with_file_name(format!("{want}_{i}.stl"));
+            while to.exists() || sidecar_for(&to).exists() || stl_dir_for(&to, folders).exists() {
+                to = dir.join(format!("{} ({i}).{ext}", stem(src)));
                 i += 1;
             }
-            // klappt das Umbenennen nicht, bleibt der Export unter dem alten Namen gültig
-            if fs::rename(f, &to).is_ok() { to } else { f.clone() }
-        })
-        .collect()
+            let pairs = [(sidecar_for(src), sidecar_for(&to)), (stl_dir_for(src, folders), stl_dir_for(&to, folders))];
+            move_path(src, &to)?;
+            for (a, b) in pairs {
+                if a.is_dir() {
+                    move_path(&a, &b)?;
+                }
+            }
+            tidy_after_delete(src);
+            out.push(to);
+        } else {
+            let dir = if has_ext(src, "stl") {
+                let model = src.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| stem(src));
+                base.join(STL_DIR).join(model)
+            } else {
+                base.join(FILES_DIR)
+            };
+            let to = free_name(&dir, &stem(src), &ext);
+            move_path(src, &to)?;
+            tidy_after_delete(src);
+            out.push(to);
+        }
+    }
+    Ok(out)
 }
 
 pub fn strings(v: &[PathBuf]) -> Vec<String> {
@@ -371,23 +454,29 @@ mod tests {
     }
 
     #[test]
-    fn exports_are_named_after_project() {
+    fn move_takes_everything_along() {
+        let (d, r, f) = lib();
+        let src = r.join("Speedbuild/f3d/Rahmen.f3d");
+        touch(&r.join("Speedbuild/files/Plan.pdf"));
+        let out = move_files(&[src.clone(), r.join("Speedbuild/files/Plan.pdf")], &f[0], "Alt", &f).unwrap();
+        assert_eq!(out, vec![r.join("Alt/Rahmen.f3d"), r.join("Alt/files/Plan.pdf")]);
+        assert!(!src.exists() && r.join("Alt/stl/Rahmen/Arm.stl").is_file() && !r.join("Speedbuild/stl/Rahmen").exists());
+        assert!(r.join("Alt/.fusionlauncher/Rahmen/history/Rahmen_1.f3d").is_file());
+        assert!(move_files(&out, &f[0], "Alt", &f).unwrap().is_empty()); // schon dort
+        // gleicher Name am Ziel: nichts überschreiben
+        touch(&src);
+        let out = move_files(&[src], &f[0], "Alt", &f).unwrap();
+        assert!(out[0] != r.join("Alt/Rahmen.f3d") && out[0].is_file());
+        assert!(move_files(&[d.path().join("fremd/X.f3d")], &f[0], "Alt", &f).is_err());
+        assert!(move_files(&out, &f[0], "fehlt", &f).is_err());
+    }
+
+    #[test]
+    fn copy_keeps_tags_but_not_print_log() {
         let (_d, r, f) = lib();
-        let design = r.join("Speedbuild/f3d/Rahmen.f3d");
-        let dir = r.join("Speedbuild/stl/Rahmen");
-        let out = name_exports(&design, &[dir.join("Arm.stl"), dir.join("Platte.stl")], &f);
-        assert_eq!(out, vec![dir.join("Speedbuild_Arm.stl"), dir.join("Speedbuild_Platte.stl")]);
-        assert!(out.iter().all(|p| p.is_file()) && !dir.join("Arm.stl").exists());
-        fs::remove_file(&out[1]).unwrap();
-        assert_eq!(name_exports(&design, &out[..1], &f), vec![dir.join("Speedbuild.stl")]);
-        // ohne Projekt: Name des Designs
-        let body = r.join("stl/Lose/Body.stl");
-        assert_eq!(name_exports(&r.join("Lose.f3d"), &[body], &f), vec![r.join("stl/Lose/Lose.stl")]);
-        // nichts überschreiben
-        let (a, b) = (dir.join("A.stl"), dir.join("Speedbuild_A.stl"));
-        touch(&a);
-        touch(&b);
-        let out = name_exports(&design, &[a, b], &f);
-        assert!(out[0] != out[1] && out.iter().all(|p| p.is_file()));
+        let file = r.join("Speedbuild/f3d/Rahmen.f3d");
+        info::patch(&file, &serde_json::json!({"tags":["Arm"],"favorite":true,"prints":[{"id":"1"}]})).unwrap();
+        let i = info::read(&duplicate_file(&file, &f).unwrap());
+        assert!(i.tags == ["Arm"] && !i.favorite && i.prints.is_empty());
     }
 }

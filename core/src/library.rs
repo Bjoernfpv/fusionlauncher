@@ -5,6 +5,8 @@
 //!   <Arbeitsordner>\<Projekt>\stl\Teil\<Körper>.stl
 //! Ältere Projekte ohne f3d-Unterordner funktionieren weiterhin.
 
+use crate::info::{self, Info};
+use crate::lang::t;
 use crate::{F3D_DIR, SIDECAR, STL_DIR};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -13,6 +15,17 @@ use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 const MAX_DEPTH: usize = 8;
+
+/// Weitere Dateien, die in einem Projekt angezeigt werden. Bewusst eine feste
+/// Liste ohne Programme und Skripte, denn ein Doppelklick öffnet sie.
+pub const OTHER_EXT: &[&str] = &[
+    "pdf", "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "txt", "md", "csv", "xlsx", "xls", "ods", "docx", "doc", "odt",
+    "step", "stp", "iges", "igs", "3mf", "obj", "amf", "dxf", "dwg", "f3z", "gcode", "gco", "bgcode", "zip", "mp4", "mov",
+];
+
+pub fn is_other(p: &Path) -> bool {
+    OTHER_EXT.iter().any(|e| has_ext(p, e))
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,9 +41,13 @@ pub struct FileInfo {
     pub thumb: Option<String>,
     pub thumb_mtime: f64,
     pub preview: Option<String>,
+    pub preview_mtime: f64,
     pub preview_stale: bool,
     pub history: usize,
     pub stl_count: usize,
+    /// Design ist neuer als der letzte Export
+    pub stl_stale: bool,
+    pub info: Info,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -40,6 +57,22 @@ pub struct StlInfo {
     pub path: String,
     pub name: String,
     pub model: String,
+    /// Vorschaubild aus dem Zwischenspeicher (setzt die App)
+    pub thumb: Option<String>,
+    pub folder: String,
+    pub library: String,
+    pub project: String,
+    pub size: u64,
+    pub mtime: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OtherInfo {
+    pub is_other: bool,
+    pub path: String,
+    pub name: String,
+    pub ext: String,
     pub folder: String,
     pub library: String,
     pub project: String,
@@ -69,6 +102,7 @@ pub struct Root {
 pub struct Library {
     pub files: Vec<FileInfo>,
     pub stls: Vec<StlInfo>,
+    pub others: Vec<OtherInfo>,
     pub roots: Vec<Root>,
 }
 
@@ -100,7 +134,7 @@ pub(crate) fn stem(p: &Path) -> String {
     p.file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-fn mtime_ms(m: &fs::Metadata) -> f64 {
+pub(crate) fn mtime_ms(m: &fs::Metadata) -> f64 {
     m.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -207,6 +241,37 @@ fn scan_stl(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
     }
 }
 
+fn scan_other(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if is_hidden(&e.file_name().to_string_lossy()) {
+            continue;
+        }
+        let Ok(ft) = e.file_type() else { continue };
+        let p = e.path();
+        if ft.is_dir() && depth < MAX_DEPTH {
+            scan_other(&p, out, depth + 1);
+        } else if ft.is_file() && is_other(&p) {
+            out.push(p);
+        }
+    }
+}
+
+fn describe_other(file: &Path, root: &str) -> Option<OtherInfo> {
+    let md = fs::metadata(file).ok()?;
+    let rootp = Path::new(root);
+    Some(OtherInfo {
+        is_other: true,
+        path: s(file),
+        name: file.file_name()?.to_string_lossy().into_owned(),
+        ext: file.extension()?.to_string_lossy().to_lowercase(),
+        folder: rel_folder(file.parent().unwrap_or(Path::new("")), rootp),
+        library: root.to_string(),
+        project: project_of(file, rootp),
+        size: md.len(),
+        mtime: mtime_ms(&md),
+    })
+}
+
 fn rel_folder(dir: &Path, root: &Path) -> String {
     match rel_parts(dir, root) {
         Some(parts) => parts.join(std::path::MAIN_SEPARATOR_STR),
@@ -225,6 +290,7 @@ pub fn describe_file(file: &Path, root: &str, folders: &[String]) -> Option<File
     let thumb_md = fs::metadata(&thumb).ok();
     let has_preview = preview.is_file();
     let mtime = mtime_ms(&md);
+    let stl = stl_dir_for(file, folders);
     // veraltet, wenn die Datei seit der letzten Vorschau verändert wurde
     let stale = match &meta {
         Some(m) => {
@@ -244,9 +310,12 @@ pub fn describe_file(file: &Path, root: &str, folders: &[String]) -> Option<File
         thumb: thumb_md.as_ref().map(|_| s(&thumb)),
         thumb_mtime: thumb_md.as_ref().map(mtime_ms).unwrap_or(0.0).round(),
         preview: has_preview.then(|| s(&preview)),
+        preview_mtime: fs::metadata(&preview).map(|m| mtime_ms(&m)).unwrap_or(0.0).round(),
         preview_stale: (thumb_md.is_some() || has_preview) && stale,
         history: count_ext(&sc.join("history"), "f3d"),
-        stl_count: count_ext(&stl_dir_for(file, folders), "stl"),
+        stl_count: count_ext(&stl, "stl"),
+        stl_stale: crate::export::is_stale(file, mtime, &stl),
+        info: info::read(file),
     })
 }
 
@@ -258,6 +327,7 @@ fn describe_stl(file: &Path, root: &str) -> Option<StlInfo> {
         is_stl: true,
         path: s(file),
         name: stem(file),
+        thumb: None,
         model: dir.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default(),
         folder: rel_folder(dir, rootp),
         library: root.to_string(),
@@ -309,6 +379,9 @@ pub fn scan(folders: &[String]) -> Library {
         let mut sl = vec![];
         scan_stl(rootp, &mut sl, 0);
         lib.stls.extend(sl.iter().filter_map(|f| describe_stl(f, root)));
+        let mut ol = vec![];
+        scan_other(rootp, &mut ol, 0);
+        lib.others.extend(ol.iter().filter_map(|f| describe_other(f, root)));
         lib.roots.push(Root {
             path: root.clone(),
             name: rootp.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| root.clone()),
@@ -317,6 +390,7 @@ pub fn scan(folders: &[String]) -> Library {
         });
     }
     lib.files.sort_by(|a, b| b.mtime.partial_cmp(&a.mtime).unwrap_or(Ordering::Equal));
+    lib.others.sort_by(|a, b| cmp_de(&a.project, &b.project).then_with(|| cmp_de(&a.name, &b.name)));
     lib.stls.sort_by(|a, b| {
         cmp_de(&a.project, &b.project).then_with(|| cmp_de(&a.model, &b.model)).then_with(|| cmp_de(&a.name, &b.name))
     });
@@ -348,11 +422,11 @@ pub fn clean_name(name: &str) -> String {
 pub fn create_project(root: &Path, name: &str) -> Result<(String, PathBuf), String> {
     let clean = clean_name(name);
     if clean.is_empty() {
-        return Err("Bitte einen gültigen Namen eingeben.".into());
+        return Err(t("Bitte einen gültigen Namen eingeben.", "Please enter a valid name.").into());
     }
     let dir = root.join(&clean);
     if dir.exists() {
-        return Err("Ein Projekt mit diesem Namen gibt es schon.".into());
+        return Err(t("Ein Projekt mit diesem Namen gibt es schon.", "A project with this name already exists.").into());
     }
     fs::create_dir_all(dir.join(F3D_DIR)).map_err(|e| e.to_string())?;
     fs::create_dir_all(dir.join(STL_DIR)).map_err(|e| e.to_string())?;

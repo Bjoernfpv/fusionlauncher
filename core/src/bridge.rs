@@ -1,6 +1,7 @@
 //! Verbindung zum Fusion-Add-in "FusionLauncherBridge" (HTTP auf 127.0.0.1:47890).
 //! Jede Anfrage trägt das Token aus %APPDATA%\FusionLauncher\bridge-token.
 
+use crate::lang::t;
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -14,9 +15,9 @@ fn offline(msg: &str) -> Value {
 pub fn call(base_url: &str, token: &str, route: &str, payload: &Value) -> Value {
     let route = route.trim_matches('/');
     // nur bekannte Routen weiterreichen
-    const ROUTES: &[&str] = &["status", "open", "new", "writeback", "export-stl", "previews", "discard"];
+    const ROUTES: &[&str] = &["status", "open", "new", "writeback", "export-stl", "previews", "discard", "bodies"];
     if !ROUTES.contains(&route) {
-        return json!({ "ok": false, "error": format!("Unbekannte Aktion: {route}") });
+        return json!({ "ok": false, "error": format!("{}: {route}", t("Unbekannte Aktion", "Unknown action")) });
     }
     let is_status = route == "status";
     let agent = ureq::AgentBuilder::new()
@@ -31,9 +32,15 @@ pub fn call(base_url: &str, token: &str, route: &str, payload: &Value) -> Value 
 
     let resp = match res {
         Ok(r) => r,
-        Err(ureq::Error::Status(403, _)) => return offline("Token stimmt nicht – Add-in neu starten."),
+        Err(ureq::Error::Status(403, _)) => return offline(t("Token stimmt nicht – Add-in neu starten.", "Token mismatch – restart the add-in.")),
+        // Add-in aus einer älteren Version, das diese Aktion noch nicht kennt
+        Err(ureq::Error::Status(404, _)) => {
+            return json!({ "ok": false, "error": t(
+                "Das Fusion-Add-in ist noch die alte Version. Bitte Fusion einmal neu starten.",
+                "The Fusion add-in is still the old version. Please restart Fusion once.") })
+        }
         Err(ureq::Error::Status(_, r)) => r, // das Add-in schickt bei Fehlern JSON mit ok:false
-        Err(_) => return offline("Fusion bzw. Bridge-Add-in nicht erreichbar."),
+        Err(_) => return offline(t("Fusion bzw. Bridge-Add-in nicht erreichbar.", "Fusion or the bridge add-in cannot be reached.")),
     };
     let status = resp.status();
     match resp.into_string().ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
