@@ -64,6 +64,7 @@ frontend/        UI (HTML/CSS/JS, three.js for the 3D viewer)
   renderer.js      Library, detail pane, commands
   app.js           Shared state and helpers
   viewer.js        3D viewer (views, wireframe, measuring, section, comparison)
+  topology.js      Finds corners, edges, faces and holes for measuring
   viewpane.js      Controls of the 3D viewer
   versions.js, exports.js, settings.js, dnd.js
   i18n.js, lang-en.js  German source texts and their English version

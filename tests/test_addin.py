@@ -115,6 +115,21 @@ class Export(unittest.TestCase):
         self.assertFalse(B.export_body_preview(self.design, self.d))
         self.assertEqual(os.listdir(self.d), [])
 
+    def test_geometry(self):
+        p = mock.MagicMock(mass=2.0, volume=2.0, area=12.0, centerOfMass=types.SimpleNamespace(x=0, y=1, z=2))
+        p.getXYZMomentsOfInertia.return_value = (True, 1, 2, 3, 0, 0, 0)
+        for b, _ in self.bodies:
+            b.getPhysicalProperties.return_value = p; b.faces = mock.MagicMock(count=2)
+            b.faces.__iter__.side_effect = lambda: iter([types.SimpleNamespace(area=7), types.SimpleNamespace(area=5)])
+        g = B.geometry_of(self.design)
+        self.assertEqual(g[0], {"name": "Arm", "faces": 2, "v": [2, 12, 0, 1, 2, .5, 1, 1.5, 0, 0, 0, 5, 7]})
+        f = os.path.join(self.d, "Teil.f3d")
+        with open(f, "w") as h: h.write("x")
+        B.write_meta(f, g)
+        with open(os.path.join(B.sidecar_for(f), "meta.json")) as h: self.assertEqual(json.load(h)["geometry"], g)
+        self.bodies[0][0].getPhysicalProperties.side_effect = RuntimeError("gibt es nicht")
+        self.assertIsNone(B.geometry_of(self.design))      # dann eben ohne Kennzahlen
+
     def test_body_preview(self):
         self.assertTrue(B.export_body_preview(self.design, self.d))
         j = json.load(open(os.path.join(self.d, "bodies.json")))

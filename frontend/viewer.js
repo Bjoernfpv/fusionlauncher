@@ -1,6 +1,7 @@
 // 3D-Viewer für STL-Vorschauen (three.js, ohne Zusatzmodule):
 // Körper einzeln, Standardansichten, Drahtgitter, Messen, Schnitt, Vergleich.
 import * as THREE from './vendor/three/three.module.js';
+import { MAX_TRIS, Topology, between, snap } from './topology.js';
 
 /** Liest binäre oder Text-STL und liefert die Eckpunkte als Float32Array (9 Werte pro Dreieck). */
 export function parseSTL(buffer) {
@@ -125,7 +126,8 @@ export class Viewer {
     this.scene.add(this.marks);
     this.measuring = false;
     this.points = [];
-    this.onMeasure = null;     // (Ergebnis | null) => void
+    this.hover = null;         // Stelle unter dem Mauszeiger
+    this.onMeasure = null;     // ({ a, b, res, hover }) => void
 
     this.theta = VIEWS.iso[0];
     this.phi = VIEWS.iso[1];
@@ -150,7 +152,7 @@ export class Viewer {
       c.setPointerCapture(e.pointerId);
     });
     c.addEventListener('pointermove', (e) => {
-      if (!drag) return;
+      if (!drag) { if (this.measuring) this._hover(e); return; }
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
       // ein paar Pixel Zittern beim Klicken zählen noch nicht als Drehen
       if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 4) return;
@@ -173,6 +175,7 @@ export class Viewer {
       if (drag && !drag.moved && this.measuring && e.button === 0) this._pick(e);
       drag = null;
     });
+    c.addEventListener('pointerleave', () => { if (this.measuring && this.hover) { this.hover = null; this._marks(); this._tell(); } });
     c.addEventListener('pointercancel', () => { drag = null; });
     c.addEventListener('wheel', (e) => {
       e.preventDefault();
@@ -320,52 +323,112 @@ export class Viewer {
   setMeasuring(on) {
     this.measuring = on;
     this.points = [];
+    this.hover = null;
     this._marks();
     this.canvas.style.cursor = on ? 'crosshair' : '';
-    if (this.onMeasure) this.onMeasure(null);
+    this._tell();
+  }
+
+  /** Sucht die markante Stelle unter dem Mauszeiger (Alt: ohne Einrasten). */
+  _locate(e) {
+    const r = this.canvas.getBoundingClientRect();
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), this.camera);
+    const parts = this.parts.filter((p) => p.mesh.visible);
+    for (const p of parts) p.mesh.material.side = THREE.DoubleSide;
+    const hit = ray.intersectObjects(parts.map((p) => p.mesh), false).find((h) => !this.section.on || this.plane.distanceToPoint(h.point) >= -1e-6);
+    for (const p of parts) p.mesh.material.side = THREE.FrontSide;
+    if (!hit) return null;
+    const at = hit.point.toArray();
+    const part = parts.find((p) => p.mesh === hit.object);
+    const pos = hit.object.geometry.attributes.position.array;
+    if (e.altKey || pos.length / 9 > MAX_TRIS) return { type: 'point', kind: 'free', p: at, part };
+    if (!part.topo) part.topo = new Topology(pos);
+    const screen = (q) => {
+      const s = new THREE.Vector3(...q).project(this.camera);
+      return Math.hypot(((s.x + 1) / 2) * r.width + r.left - e.clientX, ((1 - s.y) / 2) * r.height + r.top - e.clientY);
+    };
+    return { ...snap(part.topo, hit.faceIndex, at, screen), part };
+  }
+
+  _hover(e) {
+    if (this.hoverAt) { this.hoverAt = e; return; }        // höchstens einmal pro Bild suchen
+    this.hoverAt = e;
+    requestAnimationFrame(() => {
+      const at = this.hoverAt;
+      this.hoverAt = null;
+      if (!this.measuring) return;
+      this.hover = this._locate(at);
+      this._marks();
+      this._tell();
+    });
   }
 
   _pick(e) {
-    const r = this.canvas.getBoundingClientRect();
-    const ndc = (x, y) => new THREE.Vector2(((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1);
-    const ray = new THREE.Raycaster();
-    ray.setFromCamera(ndc(e.clientX, e.clientY), this.camera);
-    const meshes = this.parts.filter((p) => p.mesh.visible).map((p) => p.mesh);
-    for (const m of meshes) m.material.side = THREE.DoubleSide;
-    const hit = ray.intersectObjects(meshes, false).find((h) => !this.section.on || this.plane.distanceToPoint(h.point) >= -1e-6);
-    for (const p of this.parts) p.mesh.material.side = THREE.FrontSide;
-    if (!hit) return;
-    // in der Nähe einer Ecke einrasten
-    const pos = hit.object.geometry.attributes.position;
-    let best = null, dist = 12;
-    for (const i of [hit.face.a, hit.face.b, hit.face.c]) {
-      const v = new THREE.Vector3().fromBufferAttribute(pos, i);
-      const s = v.clone().project(this.camera);
-      const d = Math.hypot(((s.x + 1) / 2) * r.width + r.left - e.clientX, ((1 - s.y) / 2) * r.height + r.top - e.clientY);
-      if (d < dist) { dist = d; best = v; }
-    }
+    const s = this._locate(e);
+    if (!s) return;
     if (this.points.length === 2) this.points = [];
-    this.points.push(best || hit.point.clone());
+    this.points.push(s);
+    this.hover = null;
     this._marks();
-    if (this.onMeasure) {
-      const [a, b] = this.points;
-      this.onMeasure(b ? { dist: a.distanceTo(b), dx: Math.abs(a.x - b.x), dy: Math.abs(a.z - b.z), dz: Math.abs(a.y - b.y) } : { first: true });
+    this._tell();
+  }
+
+  _tell() {
+    if (!this.onMeasure) return;
+    const [a, b] = this.points;
+    let res = null;
+    if (b) {
+      res = between(a, b);
+      // Szene -> Fusion-Achsen
+      Object.assign(res, { dx: Math.abs(res.from[0] - res.to[0]), dy: Math.abs(res.from[2] - res.to[2]), dz: Math.abs(res.from[1] - res.to[1]) });
     }
+    this.onMeasure({ a, b, res, hover: this.hover });
   }
 
   _marks() {
     for (const m of [...this.marks.children]) { this.marks.remove(m); m.geometry.dispose(); m.material.dispose(); }
-    for (const p of this.points) {
-      const m = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color: 0xff3b5c, depthTest: false, transparent: true }));
-      m.position.copy(p);
+    const PICK = 0xff3b5c, HOVER = 0x35c6ff;
+    const flat = (color, opacity = 1) => ({ color, depthTest: false, transparent: true, opacity });
+    const dot = (p, color) => {
+      const m = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial(flat(color)));
+      m.position.set(...p);
       m.renderOrder = 10;
       m.userData.dot = true;
       this.marks.add(m);
-    }
-    if (this.points.length === 2) {
-      const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(this.points), new THREE.LineBasicMaterial({ color: 0xff3b5c, depthTest: false, transparent: true }));
+    };
+    const line = (pts, color, closed) => {
+      const g = new THREE.BufferGeometry().setFromPoints(pts.map((p) => new THREE.Vector3(...p)));
+      const l = new (closed ? THREE.LineLoop : THREE.Line)(g, new THREE.LineBasicMaterial(flat(color)));
       l.renderOrder = 9;
       this.marks.add(l);
+    };
+    const show = (s, color) => {
+      const ids = s.type === 'face' ? [s.region] : s.regions ? [...s.regions] : [];
+      if (ids.length) {
+        // gewählte Fläche einfärben
+        const src = s.part.mesh.geometry.attributes.position.array, tris = ids.flatMap((i) => s.part.topo.regions[i].tris);
+        const out = new Float32Array(tris.length * 9);
+        tris.forEach((x, i) => out.set(src.subarray(x * 9, x * 9 + 9), i * 9));
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(out, 3));
+        const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+        m.renderOrder = 8;
+        this.marks.add(m);
+      }
+      if (s.type === 'axis') {
+        const h = s.h / 2 + s.r * 0.4, e = (k) => s.p.map((x, i) => x + s.d[i] * k);
+        line([e(-h), e(h)], color);
+      }
+      if (s.pts) line(s.pts, color, true);
+      if (s.edge) line([s.edge.a, s.edge.b], color);
+      if (s.type === 'point') dot(s.p, color);
+    };
+    for (const s of this.points) show(s, PICK);
+    if (this.hover) show(this.hover, HOVER);
+    if (this.points.length === 2) {
+      const r = between(...this.points);
+      if (r.how !== 'angle') { line([r.from, r.to], PICK); dot(r.from, PICK); dot(r.to, PICK); }
     }
     this.draw();
   }

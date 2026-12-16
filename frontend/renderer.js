@@ -539,7 +539,7 @@ function renderDetailInfo() {
 
   const w = workEntry(f);
   $('dHistory').textContent = f.history || '–';
-  $('dStl').innerHTML = f.stlCount ? `${f.stlCount}${f.stlStale ? ` <span class="warn-text">${esc(t('veraltet'))}</span>` : ''}` : '–';
+  $('dStl').innerHTML = f.stlCount ? `${f.stlCount}${f.stlStale ? ` <span class="warn-text">${esc(t('veraltet'))}</span>` : f.stlUnsure ? ` <span title="${esc(t('Das Design wurde nach dem Export gespeichert. Ob sich das Modell geändert hat, ist nicht bekannt. Nach dem nächsten Export weiss es der Launcher genau.'))}">(${esc(t('evtl. älter'))})</span>` : ''}` : '–';
   $('dWriteback').textContent = w && w.lastWriteback ? fmtDate(w.lastWriteback * 1000) : '–';
   $('dStar').classList.toggle('on', f.info.favorite);
   $('dStar').title = f.info.favorite ? t('Aus Favoriten entfernen') : t('Zu Favoriten');
@@ -1205,7 +1205,17 @@ async function init() {
   const sel = (fn) => () => state.selected && fn(state.selected);
   $('aOpen').onclick = $('aOpenFile').onclick = cmd.open;
   $('aStl').onclick = sel((f) => exportStl(f));
-  $('aStlMore').onclick = sel(exportDialog);
+  $('aStlMore').innerHTML = ICON.down;
+  $('aStlMore').onclick = sel((f) => {
+    const r = $('aStlMore').getBoundingClientRect();
+    const quality = async (q) => save({ stlQuality: q });
+    openMenu([
+      { label: t('Körper auswählen …'), icon: 'layers', action: () => exportDialog(f) },
+      { label: t('STL-Ordner öffnen'), icon: 'folder', disabled: !f.stlCount, action: () => attempt(() => window.fl.openStlFolder(f.path)) },
+      null, { head: t('STL-Qualität') },
+      ...[['low', 'Niedrig'], ['medium', 'Mittel'], ['high', 'Hoch']].map(([q, l]) => ({ label: t(l), checked: state.settings.stlQuality === q, action: () => quality(q) })),
+    ], r.right, r.bottom + 2, { alignRight: true });
+  });
   $('aSlicer').onclick = cmd.slicer;
   $('aVersions').onclick = sel(versionsDialog);
   $('aPreview').onclick = sel(refreshPreview);

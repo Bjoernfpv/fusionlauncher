@@ -86,11 +86,32 @@ function sync() {
   $('secPos').value = viewer.section.pos * 1000;
 }
 
+/** Beschreibt eine Stelle, z.B. «Bohrung Ø 5 mm» */
+function what(s) {
+  const d = (r) => `Ø ${fmtMm(r * 2)} mm`;
+  switch (s.kind) {
+    case 'corner': return t('Ecke');
+    case 'mid': return `${t('Kantenmitte')} (${fmtMm(s.edge.len)} mm)`;
+    case 'edge': return `${t('Kante')} ${fmtMm(s.edge.len)} mm`;
+    case 'circle': return `${t('Kreismitte')} ${d(s.r)}`;
+    case 'hole': return `${t('Bohrung')} ${d(s.r)}`;
+    case 'cylinder': return `${t('Zylinder')} ${d(s.r)}`;
+    case 'round': return `${t('Rundung')} R ${fmtMm(s.r)} mm`;
+    case 'face': return t('Fläche');
+    default: return t('Punkt');
+  }
+}
+
 function showMeasure(m) {
   const el = $('measureText');
   el.classList.toggle('hidden', !viewer || !viewer.measuring);
-  el.textContent = !m ? t('Zwei Punkte anklicken') : m.first ? t('Zweiten Punkt anklicken')
-    : `${fmtMm(m.dist)} mm   (X ${fmtMm(m.dx)} · Y ${fmtMm(m.dy)} · Z ${fmtMm(m.dz)})`;
+  const { a, b, res, hover } = m;
+  const main = !a ? t('Ecke, Kante, Fläche oder Bohrung anklicken')
+    : !b ? `${what(a)} · ${t('zweite Stelle anklicken')}`
+    : res.how === 'angle' ? `${t('Winkel')} ${fmtMm(res.angle)}°`
+    : `${{ points: t('Abstand'), normal: t('Abstand'), axis: t('Achsabstand') }[res.how]} ${fmtMm(res.dist)} mm`;
+  const more = b ? (res.how === 'points' ? `X ${fmtMm(res.dx)} · Y ${fmtMm(res.dy)} · Z ${fmtMm(res.dz)}` : `${what(a)} – ${what(b)}`) : '';
+  el.innerHTML = `<b>${esc(main)}</b>${more ? `<small>${esc(more)}</small>` : ''}<small class="hint">${esc(hover ? what(hover) : t('Alt gedrückt halten: ohne Einrasten'))}</small>`;
 }
 
 function renderParts() {

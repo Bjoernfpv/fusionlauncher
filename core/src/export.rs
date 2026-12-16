@@ -33,6 +33,39 @@ pub struct Manifest {
     /// Zähler für `{version}`
     pub count: u32,
     pub files: BTreeMap<String, Entry>,
+    /// Fingerabdruck der Körper beim letzten Export (vom Add-in)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<Vec<Body>>,
+}
+
+/// Kennzahlen eines Körpers. Damit erkennt der Launcher, ob sich das Modell
+/// wirklich geändert hat. Das Dateidatum allein taugt dafür nicht: Fusion
+/// schreibt die Datei auch beim Schliessen ohne Änderung neu.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Body {
+    pub name: String,
+    pub faces: u32,
+    /// Volumen, Oberfläche, Schwerpunkt, Trägheitsmomente durch Masse, Flächeninhalte
+    pub v: Vec<f64>,
+}
+
+pub fn same_geometry(a: &[Body], b: &[Body]) -> bool {
+    // Rechenrauschen nach erneutem Import zulassen, echte Änderungen nicht
+    let close = |x: f64, y: f64| (x - y).abs() <= 1e-4 * x.abs().max(y.abs()) + 1e-4;
+    a.len() == b.len()
+        && a.iter().all(|x| {
+            b.iter().any(|y| {
+                x.name == y.name && x.faces == y.faces && x.v.len() == y.v.len() && x.v.iter().zip(&y.v).all(|(p, q)| close(*p, *q))
+            })
+        })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Age {
+    Current,
+    Stale,
+    /// Datei neuer als der Export, aber ohne Kennzahlen nicht zu beurteilen
+    Unsure,
 }
 
 pub fn read(design: &Path) -> Manifest {
@@ -46,8 +79,8 @@ fn owned(file: &Path, e: Option<&Entry>) -> bool {
     }
 }
 
-/// Ist mindestens ein Export älter als das Design?
-pub fn is_stale(design: &Path, design_mtime: f64, stl_dir: &Path) -> bool {
+/// Passt der neuste Export noch zum Design? `now` = Kennzahlen des jetzigen Stands.
+pub fn age(design: &Path, design_mtime: f64, stl_dir: &Path, now: Option<&[Body]>) -> Age {
     let m = read(design);
     let (mut newest, mut any) = (0f64, false);
     for e in fs::read_dir(stl_dir).into_iter().flatten().flatten() {
@@ -64,7 +97,14 @@ pub fn is_stale(design: &Path, design_mtime: f64, stl_dir: &Path) -> bool {
             newest = newest.max(mtime_ms(&md));
         }
     }
-    any && newest + 2000.0 < design_mtime
+    if !any || newest + 2000.0 >= design_mtime {
+        return Age::Current;
+    }
+    match (&m.geometry, now) {
+        (Some(a), Some(b)) if same_geometry(a, b) => Age::Current,
+        (Some(_), Some(_)) => Age::Stale,
+        _ => Age::Unsure,
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -78,6 +118,8 @@ pub struct Options {
     pub partial: bool,
     /// Anzahl Körper im Design (auch wenn nur einer exportiert wurde)
     pub total: usize,
+    /// Kennzahlen des exportierten Stands
+    pub geometry: Option<Vec<Body>>,
 }
 
 const BODY: [&str; 2] = ["{koerper}", "{body}"];
@@ -118,6 +160,7 @@ pub fn finish(
         .unwrap_or_else(|| name.clone());
     let mut m = read(design);
     m.count += 1;
+    m.geometry = o.geometry.clone();
     let source_mtime = fs::metadata(design).map(|md| mtime_ms(&md)).unwrap_or(0.0);
     let many = o.total.max(files.len()) > 1;
     let mut out: Vec<PathBuf> = vec![];
@@ -250,14 +293,19 @@ mod tests {
     #[test]
     fn stale() {
         let e = Env::new();
-        let mt = |p: &Path| mtime_ms(&fs::metadata(p).unwrap());
-        assert!(!is_stale(&e.design, mt(&e.design), &e.dir()));
-        e.export(&["A"], Options::default());
-        assert!(!is_stale(&e.design, mt(&e.design), &e.dir()));
-        assert!(is_stale(&e.design, mt(&e.design) + 60_000.0, &e.dir()));
-        // ohne Liste (Exporte von Version 2.1) zählt das Dateidatum
+        let mt = mtime_ms(&fs::metadata(&e.design).unwrap());
+        let (dir, later) = (e.dir(), mt + 60_000.0);
+        let g = |v: f64| vec![Body { name: "A".into(), faces: 6, v: vec![v, 2.0] }];
+        assert_eq!(age(&e.design, mt, &dir, None), Age::Current); // noch kein Export
+        e.export(&["A"], Options { geometry: Some(g(1.0)), ..Default::default() });
+        assert_eq!(age(&e.design, mt, &dir, None), Age::Current);
+        // Datei neu geschrieben, Modell gleich (auch mit Rechenrauschen)
+        assert_eq!(age(&e.design, later, &dir, Some(&g(1.000_000_1))), Age::Current);
+        assert_eq!(age(&e.design, later, &dir, Some(&g(1.01))), Age::Stale);
+        assert_eq!(age(&e.design, later, &dir, None), Age::Unsure);
+        // Exporte von Version 2.1 haben keine Kennzahlen: nie «veraltet» behaupten
         fs::remove_file(sidecar_for(&e.design).join(FILE)).unwrap();
-        assert!(is_stale(&e.design, mt(&e.design) + 60_000.0, &e.dir()));
-        assert!(!is_stale(&e.design, mt(&e.design), &e.dir()));
+        assert_eq!(age(&e.design, later, &dir, Some(&g(1.0))), Age::Unsure);
+        assert_eq!(age(&e.design, mt, &dir, None), Age::Current);
     }
 }

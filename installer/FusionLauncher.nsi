@@ -6,14 +6,14 @@
 ;  WebView2-Laufzeit und trägt das Programm unter "Apps" ein.
 ;  Ersetzt eine vorhandene 1.x-Version (Electron) sauber.
 ;
-;  Bauen:  makensis -DVERSION=2.2.0 -DSRC=<Stage-Ordner> -DOUTDIR=<Zielordner> FusionLauncher.nsi
+;  Bauen:  makensis -DVERSION=2.2.1 -DSRC=<Stage-Ordner> -DOUTDIR=<Zielordner> FusionLauncher.nsi
 ;  (siehe build-windows.sh)
 ; ===================================================================
 Unicode true
 SetCompressor /SOLID lzma
 
 !ifndef VERSION
-  !define VERSION "2.2.0"
+  !define VERSION "2.2.1"
 !endif
 !define APPNAME   "Fusion Launcher"
 !define EXENAME   "Fusion Launcher.exe"

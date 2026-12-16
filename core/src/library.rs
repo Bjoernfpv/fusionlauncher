@@ -5,6 +5,7 @@
 //!   <Arbeitsordner>\<Projekt>\stl\Teil\<Körper>.stl
 //! Ältere Projekte ohne f3d-Unterordner funktionieren weiterhin.
 
+use crate::export::{self, Age};
 use crate::info::{self, Info};
 use crate::lang::t;
 use crate::{F3D_DIR, SIDECAR, STL_DIR};
@@ -47,6 +48,8 @@ pub struct FileInfo {
     pub stl_count: usize,
     /// Design ist neuer als der letzte Export
     pub stl_stale: bool,
+    /// Design neuer gespeichert als der Export, Änderung aber nicht belegt
+    pub stl_unsure: bool,
     pub info: Info,
 }
 
@@ -109,6 +112,7 @@ pub struct Library {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Meta {
+    geometry: Option<Vec<crate::export::Body>>,
     source_size: Option<u64>,
     source_mtime: Option<f64>,
 }
@@ -299,6 +303,9 @@ pub fn describe_file(file: &Path, root: &str, folders: &[String]) -> Option<File
         }
         None => true,
     };
+    // Kennzahlen gelten nur, wenn sie zum jetzigen Stand der Datei gehören
+    let geometry = meta.as_ref().filter(|_| !stale).and_then(|m| m.geometry.as_deref());
+    let age = export::age(file, mtime, &stl, geometry);
     Some(FileInfo {
         path: s(file),
         name: stem(file),
@@ -314,7 +321,8 @@ pub fn describe_file(file: &Path, root: &str, folders: &[String]) -> Option<File
         preview_stale: (thumb_md.is_some() || has_preview) && stale,
         history: count_ext(&sc.join("history"), "f3d"),
         stl_count: count_ext(&stl, "stl"),
-        stl_stale: crate::export::is_stale(file, mtime, &stl),
+        stl_stale: age == Age::Stale,
+        stl_unsure: age == Age::Unsure,
         info: info::read(file),
     })
 }

@@ -165,7 +165,12 @@ pub fn restore(design: &Path, file: &str, stamp: &str) -> R<()> {
         copy_preview(&from, &to);
         if let Ok(md) = fs::metadata(design) {
             let secs = md.modified().ok().and_then(|m| m.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs_f64());
-            let meta = json!({ "sourceSize": md.len(), "sourceMtime": secs });
+            let mut meta = json!({ "sourceSize": md.len(), "sourceMtime": secs });
+            // Kennzahlen der Version, damit «STL veraltet» stimmt
+            let old = fs::read_to_string(from.join("geometry.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+            if let Some(g) = old {
+                meta["geometry"] = g;
+            }
             let _ = write_atomic(&to.join("meta.json"), &meta.to_string());
         }
     }

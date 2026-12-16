@@ -19,6 +19,7 @@ echo "==> Tests der Kernlogik"
 cargo test -p fl-core --quiet
 python3 tests/test_addin.py
 node tests/check_i18n.mjs
+node --experimental-default-type=module tests/test_topology.mjs
 
 echo "==> Kompilieren ($TARGET, $VERSION)"
 # CARGO_FLAGS: z.B. "-Zbuild-std=std,panic_unwind", wenn rustup das Windows-Ziel nicht laden kann

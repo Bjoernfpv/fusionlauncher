@@ -17,6 +17,7 @@ export const ICON = {
   trash: I('<path d="M4.5 6.5h15M9.5 6.5V4h5v2.5M6.5 6.5 7.5 20h9l1-13.5M10 10.5v5.5M14 10.5v5.5"/>'),
   refresh: I('<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L19.5 9"/><path d="M19.5 4.5V9H15"/>'),
   save: I('<path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/>'),
+  down: I('<path d="m6 9.5 6 6 6-6"/>'),
   star: I('<path d="m12 4 2.4 5 5.6.7-4.1 3.8 1.1 5.5-5-2.8-5 2.8 1.1-5.5L4 9.7 9.6 9z"/>'),
   clock: I('<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>'),
   versions: I('<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9"/><path d="M4.5 4.5V9H9M12 8v4.5l3 1.8"/>'),
@@ -57,7 +58,7 @@ export function closeMenu() {
   if (m.onClose) m.onClose();
 }
 
-export function openMenu(items, x, y, { onClose, onSide } = {}) {
+export function openMenu(items, x, y, { onClose, onSide, alignRight } = {}) {
   closeMenu();
   const el = document.createElement('div');
   el.className = 'menu';
@@ -84,7 +85,7 @@ export function openMenu(items, x, y, { onClose, onSide } = {}) {
   ([...document.querySelectorAll('dialog[open]')].pop() || document.body).appendChild(el);
   // am Fensterrand nach links bzw. oben aufklappen
   const r = el.getBoundingClientRect();
-  el.style.left = `${Math.max(4, x + r.width > innerWidth - 4 ? x - r.width : x)}px`;
+  el.style.left = `${Math.max(4, alignRight || x + r.width > innerWidth - 4 ? x - r.width : x)}px`;
   el.style.top = `${Math.max(4, y + r.height > innerHeight - 4 ? Math.min(y, innerHeight - 4) - r.height : y)}px`;
   menu = {
     el, onClose,

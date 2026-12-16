@@ -101,8 +101,8 @@ export async function openInSlicer(paths) {
 
 /** STL-Dateien eines Designs; fehlen sie oder sind sie veraltet, wird zuerst exportiert. */
 export async function designInSlicer(f) {
-  if (f.stlCount && f.stlStale) {
-    const r = await ask({ title: t('STL veraltet'), text: t('Das Design wurde nach dem letzten Export geändert. Zuerst neu exportieren?'), check: { label: t('Alte STL-Dateien trotzdem verwenden') }, ok: t('Weiter') });
+  if (f.stlCount && (f.stlStale || f.stlUnsure)) {
+    const r = await ask({ title: f.stlStale ? t('STL veraltet') : t('STL evtl. älter'), text: f.stlStale ? t('Das Design wurde nach dem letzten Export geändert. Zuerst neu exportieren?') : t('Das Design wurde nach dem letzten Export gespeichert, vielleicht ohne Änderung am Modell. Zuerst neu exportieren?'), check: { label: t('Alte STL-Dateien trotzdem verwenden') }, ok: t('Weiter') });
     if (!r) return;
     if (!r.checked) return exportStl(f, null, null, true);
   } else if (!f.stlCount) return exportStl(f, null, null, true);

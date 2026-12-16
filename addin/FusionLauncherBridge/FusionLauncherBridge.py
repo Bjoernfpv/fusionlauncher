@@ -39,7 +39,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # ---------------------------------------------------------------- Einstellungen
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 APP_DIR_NAME = "FusionLauncher"
 PORT = 47890
 WORKSPACE_PROJECT = "FusionLauncher Workspace"
@@ -253,7 +253,7 @@ def export_previews(doc, design, path, fit_view):
             remove_quiet(os.path.join(sc, "bodies.json"))
     except Exception:
         log("Vorschau-STL: " + traceback.format_exc())
-    write_meta(path)
+    write_meta(path, geometry_of(design))
 
 
 def remove_quiet(p):
@@ -342,7 +342,31 @@ def export_body_preview(design, sc):
         return False
 
 
-def write_meta(path):
+def geometry_of(design):
+    """Kennzahlen aller Körper, die der STL-Export ausgibt. Damit erkennt der Launcher,
+    ob sich das Modell seit dem letzten Export geändert hat. None, wenn es nicht geht."""
+    try:
+        out = []
+        for body, name in collect_bodies(design):
+            p = body.getPhysicalProperties(adsk.fusion.CalculationAccuracy.HighCalculationAccuracy)
+            c = p.centerOfMass
+            ok, *inertia = p.getXYZMomentsOfInertia()
+            if not ok:
+                return None
+            # durch die Masse geteilt: ein anderes Material ändert die Form nicht
+            mass = p.mass or 1.0
+            # einzelne Flächen dazu, sonst ginge eine kleine Änderung an einem grossen Teil unter
+            n = body.faces.count
+            areas = sorted(f.area for f in body.faces) if n <= 3000 else []
+            out.append({"name": name, "faces": n, "v": [round(float(x), 8) for x in (
+                p.volume, p.area, c.x, c.y, c.z, *(i / mass for i in inertia), *areas)]})
+        return out
+    except Exception:
+        log("Kennzahlen: " + traceback.format_exc())
+        return None
+
+
+def write_meta(path, geometry=None):
     try:
         st = os.stat(path)
         meta = {
@@ -353,6 +377,8 @@ def write_meta(path):
             "updated": datetime.now().isoformat(timespec="seconds"),
             "bridgeVersion": VERSION,
         }
+        if geometry is not None:
+            meta["geometry"] = geometry
         with open(os.path.join(sidecar_for(path), "meta.json"), "w", encoding="utf-8") as f:
             json.dump(meta, f, indent=2)
     except Exception:
@@ -431,6 +457,9 @@ def keep_history(path):
         if meta.get("sourceSize") == st.st_size and abs(meta.get("sourceMtime", 0) - st.st_mtime) < 2:
             vs = os.path.join(hist, SIDECAR_DIR, name)
             os.makedirs(vs, exist_ok=True)
+            if meta.get("geometry") is not None:
+                with open(os.path.join(vs, "geometry.json"), "w", encoding="utf-8") as f:
+                    json.dump(meta["geometry"], f)
             for n in ("thumb.png", "preview.stl", "bodies.json"):
                 if os.path.exists(os.path.join(sc, n)):
                     shutil.copy2(os.path.join(sc, n), os.path.join(vs, n))
@@ -478,7 +507,7 @@ def writeback(entry_key, doc, reason, previews=True, unchanged=False):
     if previews:
         export_previews(doc, design, path, fit_view=False)
     else:
-        write_meta(path)
+        write_meta(path, geometry_of(design))
 
 
 def needs_writeback(entry, doc):
@@ -769,7 +798,8 @@ def req_export_stl(p):
         if not files:
             raise RuntimeError(T("STL-Export fehlgeschlagen.", "STL export failed."))
         log(f"STL exportiert ({len(files)} Körper): {out_dir}")
-        return {"ok": True, "outDir": out_dir, "files": files, "failed": failed, "total": total}
+        return {"ok": True, "outDir": out_dir, "files": files, "failed": failed, "total": total,
+                "geometry": geometry_of(design)}
 
     k = key_for(path)
     doc = find_open_doc(k)

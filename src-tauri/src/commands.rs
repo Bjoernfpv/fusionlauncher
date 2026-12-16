@@ -234,6 +234,7 @@ pub async fn export_stl(
             let opts = export::Options {
                 pattern, date, partial: bodies.is_some() || res["failed"].as_array().is_some_and(|f| !f.is_empty()),
                 total: res["total"].as_u64().unwrap_or(0) as usize,
+                geometry: serde_json::from_value(res["geometry"].clone()).ok(),
             };
             match export::finish(design, &files, &opts, &folders, &|p| platform::trash(hwnd, p)) {
                 Ok(v) => res["files"] = json!(ops::strings(&v)),
