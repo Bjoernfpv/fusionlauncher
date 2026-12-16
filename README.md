@@ -1,60 +1,62 @@
 # Fusion Launcher 2 (Rust / Tauri)
 
-Lokale Bibliothek für Autodesk-Fusion-Designs: Vorschau, Öffnen in Fusion per Klick,
-STL-Export pro Körper, Projekte mit `f3d`- und `stl`-Ordnern.
+Local library for Autodesk Fusion designs: previews, one-click opening in Fusion,
+STL export per body, and projects with `f3d` and `stl` folders.
 
-**Download und Infos: [fusionlauncher.volarix.ch](https://fusionlauncher.volarix.ch)**
-Den Installer gibt es auch unter [Releases](../../releases/latest).
+**Download and info: [fusionlauncher.volarix.ch](https://fusionlauncher.volarix.ch)**
+The installer is also available under [Releases](../../releases/latest).
 
-Voraussetzungen: Windows 10 oder 11 und ein installiertes Autodesk Fusion.
+Requirements: Windows 10 or 11 (64-bit) and Autodesk Fusion installed.
 
-## Bedienung
+The app, the installer and the website are currently in German.
 
-- Rechtsklick auf Designs, STL-Dateien, Projekte und «In Arbeit» öffnet ein eigenes Menü
-- Löschen verschiebt immer in den Windows-Papierkorb. Dateien, die in Fusion offen sind,
-  lassen sich nicht löschen oder umbenennen
-- Kopierte Dateien und Projekte lassen sich auch im Windows-Explorer einfügen und umgekehrt
+## Usage
 
-| Taste | Befehl |
+- Right-clicking designs, STL files, projects and «In Arbeit» (in progress) opens a custom menu
+- Deleting always moves items to the Windows Recycle Bin. Files that are open in Fusion
+  cannot be deleted or renamed
+- Copied files and projects can be pasted in Windows Explorer, and vice versa
+
+| Key | Command |
 | --- | --- |
-| Enter | Öffnen |
-| Delete / F2 | Löschen / Umbenennen |
-| Ctrl+C / Ctrl+V / Ctrl+D | Kopieren / Einfügen / Duplizieren |
-| Ctrl+Shift+C | Pfad kopieren |
-| Ctrl+E | Körper als STL exportieren |
-| Ctrl+N / Ctrl+Shift+N | Neues Design / Neues Projekt |
-| Ctrl+F / F5 / Ctrl+, | Suchen / Aktualisieren / Einstellungen |
+| Enter | Open |
+| Delete / F2 | Delete / Rename |
+| Ctrl+C / Ctrl+V / Ctrl+D | Copy / Paste / Duplicate |
+| Ctrl+Shift+C | Copy path |
+| Ctrl+E | Export bodies as STL |
+| Ctrl+N / Ctrl+Shift+N | New design / New project |
+| Ctrl+F / F5 / Ctrl+, | Search / Refresh / Settings |
 
-Version 2 ersetzt die Electron-Version 1.x. Die Programmlogik ist jetzt Rust. Setup ca. 5 MB statt 150 MB, deutlich weniger
-Arbeitsspeicher, schnellerer Start.
+Version 2 replaces the Electron version 1.x. The program logic is now written in Rust. The
+installer is about 4 MB instead of 150 MB, and the app uses much less memory and starts faster.
 
-## Aufbau
+## Structure
 
 ```
-core/            Rust-Kern ohne Oberfläche – testbar mit `cargo test -p fl-core`
-  settings.rs      Einstellungen (%APPDATA%\FusionLauncher\launcher-settings.json)
-  library.rs       Arbeitsordner scannen, Projekte, STL-Ordner, Vorschau-Status
-  ops.rs           Löschen, Umbenennen, Kopieren, Einfügen, STL-Namen
-  bridge.rs        HTTP-Verbindung zum Fusion-Add-in (127.0.0.1:47890, Token)
-  fusion.rs        Fusion finden (Einstellung, Verknüpfung, webdeploy)
-src-tauri/       Die App
-  main.rs          Start, Fenster, nur eine Instanz
-  commands.rs      Befehle für die Oberfläche (window.fl.*)
-  platform.rs      Windows-API: .lnk lesen, Fusion nach vorne holen, Explorer,
-                   Papierkorb, Zwischenablage
-  watch.rs         Ordner beobachten -> Oberfläche neu laden
-frontend/        Oberfläche (HTML/CSS/JS, three.js für den 3D-Viewer)
-  renderer.js      Bibliothek, Detailbereich, Befehle
-  shell.js         App-Rahmen: Titelleiste, Menüs, Dialoge, Tastatur
-  fl-api.js        Brücke window.fl -> Rust (Tauri invoke)
-addin/           Fusion-Add-in "FusionLauncherBridge" (Python – Fusion erlaubt nur Python/C++)
-installer/       NSIS-Installer
-build-windows.sh Baut die Windows-Version samt Installer
+core/            Rust core without UI, testable with `cargo test -p fl-core`
+  settings.rs      Settings (%APPDATA%\FusionLauncher\launcher-settings.json)
+  library.rs       Scan working folders, projects, STL folders, preview status
+  ops.rs           Delete, rename, copy, paste, STL names
+  bridge.rs        HTTP connection to the Fusion add-in (127.0.0.1:47890, token)
+  fusion.rs        Locate Fusion (setting, shortcut, webdeploy)
+src-tauri/       The app
+  main.rs          Startup, window, single instance
+  commands.rs      Commands for the UI (window.fl.*)
+  platform.rs      Windows API: read .lnk, bring Fusion to the front, Explorer,
+                   Recycle Bin, clipboard
+  watch.rs         Watch folders -> reload the UI
+frontend/        UI (HTML/CSS/JS, three.js for the 3D viewer)
+  renderer.js      Library, detail pane, commands
+  shell.js         App frame: title bar, menus, dialogs, keyboard
+  fl-api.js        Bridge window.fl -> Rust (Tauri invoke)
+addin/           Fusion add-in "FusionLauncherBridge" (Python, as Fusion only allows Python/C++)
+installer/       NSIS installer
+build-windows.sh Builds the Windows version including the installer
 ```
 
-## Bauen
+## Building
 
-Unter Linux (Ubuntu 24.04) für Windows:
+On Linux (Ubuntu 24.04), targeting Windows:
 
 ```
 sudo apt install gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix nsis
@@ -62,33 +64,33 @@ rustup target add x86_64-pc-windows-gnu
 ./build-windows.sh
 ```
 
-Ergebnis in `dist/`:
-- `Fusion-Launcher-Setup-<Version>.exe` – Installer
-- `portable/Fusion Launcher.exe` – läuft auch ohne Installation (das Add-in muss
-  dann von Hand in Fusion hinzugefügt werden)
+Output in `dist/`:
+- `Fusion-Launcher-Setup-<version>.exe`: installer
+- `portable/Fusion Launcher.exe`: runs without installation (the add-in then has to be
+  added to Fusion manually)
 
-Direkt unter Windows geht es auch: Rust (MSVC) installieren, dann
+Building directly on Windows also works: install Rust (MSVC), then run
 `cargo build --release -p fusion-launcher`.
 
-## Was der Installer macht
+## What the installer does
 
-- Installiert pro Benutzer nach `%LOCALAPPDATA%\Programs\Fusion Launcher` (keine Adminrechte)
-- Startmenü- und Desktop-Verknüpfung
-- Fusion-Add-in nach `%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns\FusionLauncherBridge`
-- Prüft die WebView2-Laufzeit von Microsoft und installiert sie bei Bedarf
-- Ersetzt eine vorhandene Version 1.x; Einstellungen und Designs bleiben erhalten
-- Deinstallation über „Einstellungen › Apps“
+- Installs per user to `%LOCALAPPDATA%\Programs\Fusion Launcher` (no admin rights needed)
+- Creates Start menu and desktop shortcuts
+- Installs the Fusion add-in to `%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns\FusionLauncherBridge`
+- Checks for the Microsoft WebView2 runtime and installs it if needed
+- Replaces an existing version 1.x; settings and designs are kept
+- Uninstall via "Settings > Apps"
 
-## Daten
+## Data
 
-- Einstellungen, Token, Log: `%APPDATA%\FusionLauncher`
-- Vorschauen und ältere Versionen: versteckte Ordner `.fusionlauncher` neben den Designs
-- STL-Exporte: `<Projekt>\stl\<Modell>\<Projekt>.stl`, bei mehreren Körpern `<Projekt>_<Körper>.stl`
+- Settings, token, log: `%APPDATA%\FusionLauncher`
+- Previews and older versions: hidden `.fusionlauncher` folders next to the designs
+- STL exports: `<project>\stl\<model>\<project>.stl`, or `<project>_<body>.stl` for multiple bodies
 
-## Rechtliches
+## Legal
 
-© Fusion Launcher. Alle Rechte vorbehalten. Der Quellcode ist einsehbar, steht aber unter
-keiner Open-Source-Lizenz. `frontend/vendor/three` ist three.js und steht unter der MIT-Lizenz
-(siehe `frontend/vendor/three/LICENSE`).
+© Fusion Launcher. All rights reserved. The source code is publicly viewable but is not
+released under an open-source license. `frontend/vendor/three` is three.js, licensed under the
+MIT License (see `frontend/vendor/three/LICENSE`).
 
-Autodesk und Fusion sind Marken von Autodesk, Inc. Dieses Projekt steht in keiner Verbindung zu Autodesk.
+Autodesk and Fusion are trademarks of Autodesk, Inc. This project is not affiliated with Autodesk.
