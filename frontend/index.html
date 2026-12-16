@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <title>Fusion Launcher</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body spellcheck="false">
+  <!-- ======================= Titelleiste mit Menü ======================= -->
+  <header class="titlebar" data-tauri-drag-region>
+    <img class="title-icon" src="icon.png" alt="" />
+    <nav id="menubar" class="menubar"></nav>
+    <div class="title-text" data-tauri-drag-region>Fusion Launcher</div>
+    <div class="winbtns">
+      <button id="winMin" tabindex="-1" aria-label="Minimieren"><svg viewBox="0 0 10 10"><path d="M0 5h10"/></svg></button>
+      <button id="winMax" tabindex="-1" aria-label="Maximieren">
+        <svg class="i-max" viewBox="0 0 10 10"><path d="M.5.5h9v9h-9z"/></svg>
+        <svg class="i-restore" viewBox="0 0 10 10"><path d="M.5 2.5h7v7h-7zM2.5 2.5v-2h7v7h-2"/></svg>
+      </button>
+      <button id="winClose" class="close" tabindex="-1" aria-label="Schliessen"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></button>
+    </div>
+  </header>
+
+  <!-- ======================= Symbolleiste ======================= -->
+  <div class="toolbar" id="toolbar">
+    <button id="btnNew" class="tool" title="Neues Design (Ctrl+N)"></button>
+    <button id="btnNewProject" class="tool" title="Neues Projekt (Ctrl+Shift+N)"></button>
+    <span class="tool-sep"></span>
+    <button id="tOpen" class="tool" title="Öffnen (Enter)"></button>
+    <button id="tStl" class="tool" title="Körper als STL exportieren (Ctrl+E)"></button>
+    <span class="tool-sep"></span>
+    <button id="tCopy" class="tool" title="Kopieren (Ctrl+C)" aria-label="Kopieren"></button>
+    <button id="tPaste" class="tool" title="Einfügen (Ctrl+V)" aria-label="Einfügen"></button>
+    <button id="tRename" class="tool" title="Umbenennen (F2)" aria-label="Umbenennen"></button>
+    <button id="tDelete" class="tool" title="Löschen (Delete)" aria-label="Löschen"></button>
+    <span class="grow"></span>
+    <input id="search" class="txt search" type="text" placeholder="Suchen (Ctrl+F)" />
+  </div>
+
+  <div class="app">
+    <!-- ======================= Seitenleiste ======================= -->
+    <aside class="sidebar">
+      <div class="side-head"><span>Bibliothek</span></div>
+      <ul id="tree" class="tree"></ul>
+      <div class="side-head"><span>In Arbeit</span><span id="workCount" class="count">0</span></div>
+      <ul id="workList" class="side-list work-list"></ul>
+    </aside>
+    <div id="splitter" class="splitter"></div>
+
+    <!-- ======================= Hauptbereich ======================= -->
+    <main class="main">
+      <div class="pathbar">
+        <div id="crumb" class="crumb">Alle Designs</div>
+        <span class="grow"></span>
+        <div class="seg" id="filterSeg">
+          <button data-filter="all" class="active">Alle</button>
+          <button data-filter="work">In Arbeit</button>
+          <button data-filter="nopreview">Ohne Vorschau</button>
+        </div>
+      </div>
+
+      <section id="grid" class="grid"></section>
+
+      <div id="empty" class="empty hidden">
+        <div class="empty-title">Noch kein Arbeitsordner</div>
+        <p>Wähle den Ordner mit deinen .f3d-Dateien. Unterordner werden mit eingelesen.</p>
+        <button id="btnEmptyAdd" class="btn btn-primary">Arbeitsordner hinzufügen</button>
+      </div>
+    </main>
+
+    <!-- ======================= Detailbereich ======================= -->
+    <aside id="detail" class="detail">
+      <div class="viewer-wrap">
+        <canvas id="viewer"></canvas>
+        <img id="detailThumb" class="detail-thumb hidden" alt="" />
+        <div id="viewerEmpty" class="viewer-empty hidden">Keine Vorschau vorhanden</div>
+        <div class="viewer-hint" id="viewerHint">Ziehen zum Drehen, Mausrad zum Zoomen</div>
+      </div>
+      <div class="detail-body">
+        <div class="detail-title" id="dName"></div>
+        <div class="detail-path" id="dPath"></div>
+        <div class="badges f3d-only" id="dBadges"></div>
+        <dl class="meta">
+          <dt>Geändert</dt><dd id="dDate"></dd>
+          <dt>Grösse</dt><dd id="dSize"></dd>
+          <dt class="stl-only">Modell</dt><dd class="stl-only" id="dModel"></dd>
+          <dt class="stl-only">Projekt</dt><dd class="stl-only" id="dProject"></dd>
+          <dt class="f3d-only">Versionen</dt><dd class="f3d-only" id="dHistory"></dd>
+          <dt class="f3d-only">STL-Dateien</dt><dd class="f3d-only" id="dStl">–</dd>
+          <dt class="f3d-only">Zurückgeschrieben</dt><dd class="f3d-only" id="dWriteback">–</dd>
+        </dl>
+        <div class="actions">
+          <button id="aOpen" class="btn btn-primary f3d-only">In Fusion öffnen</button>
+          <button id="aOpenStl" class="btn btn-primary stl-only">Mit Standardprogramm öffnen</button>
+          <button id="aStl" class="btn f3d-only">Körper als STL exportieren</button>
+          <button id="aStlFolder" class="btn hidden f3d-only">STL-Ordner öffnen</button>
+          <button id="aPreview" class="btn f3d-only">Vorschau aktualisieren</button>
+          <button id="aHistory" class="btn f3d-only">Ältere Versionen anzeigen</button>
+          <button id="aWriteback" class="btn hidden f3d-only">Jetzt zurückschreiben</button>
+          <button id="aDiscard" class="btn btn-danger hidden f3d-only">Cloud-Arbeitskopie verwerfen</button>
+          <button id="aShow" class="btn">Im Explorer anzeigen</button>
+          <button id="aDelete" class="btn btn-danger">Löschen</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- ======================= Statusleiste ======================= -->
+  <footer class="statusbar">
+    <span id="bridgeDot" class="dot"></span>
+    <span id="bridgeText">Verbinde …</span>
+    <button id="btnLaunchFusion" class="status-btn hidden">Fusion starten</button>
+    <span class="grow"></span>
+    <span id="statusSel"></span>
+    <span id="statusCount"></span>
+  </footer>
+
+  <div id="toasts" class="toasts"></div>
+
+  <!-- Dialog: neues Projekt -->
+  <dialog id="dlgProject" class="dlg">
+    <form id="projectForm">
+      <div class="dlg-title">Neues Projekt</div>
+      <div class="dlg-body">
+        <label class="fld" id="projectRootWrap"><span>Arbeitsordner</span><select id="projectRoot"></select></label>
+        <label class="fld"><span>Projektname</span><input id="projectName" class="txt" autocomplete="off" placeholder="z.B. Speedbuild" /></label>
+        <p class="note">Legt die Ordner f3d und stl an.</p>
+      </div>
+      <div class="dlg-actions">
+        <button type="submit" class="btn btn-primary">Anlegen</button>
+        <button type="button" class="btn" data-close>Abbrechen</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Dialog: Einstellungen -->
+  <dialog id="dlgSettings" class="dlg dlg-wide">
+    <div class="dlg-title">Einstellungen</div>
+    <div class="dlg-body">
+      <label class="fld"><span>STL-Qualität</span>
+        <select id="selQuality"><option value="low">Niedrig</option><option value="medium">Mittel</option><option value="high">Hoch</option></select>
+      </label>
+      <div class="fld"><span>Fusion-Programm</span>
+        <div class="row"><input id="setFusion" class="txt" readonly placeholder="Wird automatisch gefunden" /><button id="btnPickFusion" class="btn">Durchsuchen …</button></div>
+      </div>
+      <div class="fld"><span>Arbeitsordner</span>
+        <ul id="setFolders" class="folder-list"></ul>
+        <div><button id="btnAddFolder" class="btn">Hinzufügen …</button></div>
+      </div>
+    </div>
+    <div class="dlg-actions"><button type="button" class="btn btn-primary" data-close>Schliessen</button></div>
+  </dialog>
+
+  <script src="fl-api.js"></script>
+  <script type="module" src="renderer.js"></script>
+</body>
+</html>

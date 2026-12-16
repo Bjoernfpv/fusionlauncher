@@ -1,0 +1,13 @@
+{
+  "autodeskProduct": "Fusion",
+  "type": "addin",
+  "id": "5e194347-e5da-4eff-8009-c25632db7b67",
+  "author": "Fusion Launcher",
+  "description": {
+    "": "Fusion Launcher Bridge – verbindet Fusion mit dem Fusion Launcher (lokale .f3d-Bibliothek, Zurückschreiben, STL-Export)."
+  },
+  "version": "0.1.0",
+  "runOnStartup": true,
+  "supportedOS": "windows|mac",
+  "editEnabled": true
+}

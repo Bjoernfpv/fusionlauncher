@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["core", "src-tauri"]
+
+[workspace.package]
+version = "2.1.0"
+edition = "2021"
+license = "UNLICENSED"
+
+[profile.release]
+codegen-units = 16
+lto = false
+strip = true
+opt-level = 3
+
+# Schnellere Release-Builds der Abhängigkeiten ohne Laufzeitnachteil für unseren Code
+[profile.release.package."*"]
+opt-level = 2
